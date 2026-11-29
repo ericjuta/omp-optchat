@@ -1,0 +1,33 @@
+#!/bin/sh
+# oc: OMP + OptChat memory only.
+#
+# Stateless host (no server-side carryover), durable log + summary view from
+# this checkout, memory tools on, every judge/extraction gate off except rules.
+# Install: ln -s "$PWD/scripts/oc" ~/.local/bin/oc
+set -e
+
+# Resolve symlinks so the script works installed as a link in ~/.local/bin.
+src=$0
+while [ -L "$src" ]; do
+  dir=$(cd "$(dirname "$src")" && pwd -P)
+  src=$(readlink "$src")
+  case $src in /*) ;; *) src=$dir/$src ;; esac
+done
+here=$(cd "$(dirname "$src")/.." && pwd -P)
+
+if [ -n "$OMP_BIN" ]; then
+  omp=$OMP_BIN
+elif command -v omp >/dev/null 2>&1; then
+  omp=$(command -v omp)
+else
+  omp="/Users/cno/Library/Application Support/Tern/omp/bin/omp"
+fi
+
+export PI_OPENAI_STATEFUL=0
+exec "$omp" \
+  --extension "$here" \
+  --no-optchat-prefetch --no-optchat-value-score \
+  --no-optchat-recall --no-optchat-evidence --no-optchat-extract \
+  --no-optchat-decisions --no-optchat-work-discovery \
+  --no-optchat-child-view --no-optchat-child-pack \
+  "$@"

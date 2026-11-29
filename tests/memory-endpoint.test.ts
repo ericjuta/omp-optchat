@@ -139,7 +139,7 @@ test("compactor restore uses the built frontier and gives leaf 12 identical cont
     });
     const model = new Model();
     const memory = memoryFor(store, model, {
-      nodeBytes: 24, viewBytes: 100_000, compactionViewBytes: 18, jobs: 1,
+      nodeBytes: 24, viewBytes: 100_000, compactionViewBytes: 78, jobs: 1,
     });
     // Capture the constructor's durable selection BEFORE appending to the total12 case.
     const saved = store.viewSnapshot;
@@ -166,8 +166,9 @@ test("pending main view uses GLOBAL mixed-width ordering, not the compactor fron
       compacting: true,
       compactor: { length: 0, parts: [], compacting: false },
     });
-    // Pending permits a batch below the upper bound; target includes the suffix placeholders.
-    const viewBytes = total === 20 ? 2 * (8 * Buffer.byteLength(PLACEHOLDER) + 9) : 18;
+    // Pending keeps a batch active below the upper bound; the target counts rendered
+    // lines, placeholders included, and only the most due pair is merged.
+    const viewBytes = total === 20 ? 640 : 80;
     const memory = memoryFor(store, new Model(), { nodeBytes: 24, viewBytes, jobs: 1 });
     const expectedPrefix: readonly Address[] = total === 20 ? [[2, 0], [2, 1], [2, 2]] : FRONTIER;
     expect(parts(memory)).toEqual([...expectedPrefix, ...suffix(total)]);
@@ -183,7 +184,7 @@ test("pending main view uses GLOBAL mixed-width ordering, not the compactor fron
   }
 });
 
-test("background merges short of the target wait for the next append; reaching it publishes in one go", async () => {
+test("a background build publishes its merge at once and the batch keeps merging while over target", async () => {
   const store = await openStore();
   const leaves = Array.from({ length: 8 }, (_, i) => `user: leaf-${i}`.padEnd(20, "."));
   for (const [i, text] of leaves.entries()) {
@@ -201,36 +202,31 @@ test("background merges short of the target wait for the next append; reaching i
   expect(settled).toBe(true);
 
   const leafLine = (i: number): string => `${i}+1|${leaves[i]}`;
-  const expectProgress = (expectedParts: Address[], lines: string[], nodeTextBytes: number, renderedBytes: number): string => {
-    expect(memory.status().messages).toBe(8);
-    expect(store.messages).toHaveLength(8);
-    expect(memory.status().viewBytes).toBe(nodeTextBytes);
-    expect(store.viewSnapshot?.compacting).toBe(true);
-    expect(parts(memory)).toEqual(expectedParts);
-    const rendered = memory.render();
-    expect(rendered).toBe(chat(lines));
-    // Node-text budgeting excludes the <chat> envelope, addresses, separators and newlines.
-    expect(Buffer.byteLength(rendered)).toBe(renderedBytes);
-    return rendered;
-  };
-  const before = expectProgress(
-    leaves.map((_, i) => [0, i]), leaves.map((_, i) => leafLine(i)), 160, 214,
-  );
+  expect(memory.status().messages).toBe(8);
+  expect(memory.status().viewBytes).toBe(14 + 8 * 25);
+  expect(store.viewSnapshot?.compacting).toBe(true);
+  expect(parts(memory)).toEqual(leaves.map((_, i) => [0, i]));
+  expect(memory.render()).toBe(chat(leaves.map((_, i) => leafLine(i))));
 
-  // Two merges land, but the view would still be above its 60-byte target: the tiling must not change.
   model.take("merge lines 2+1 and 3+1").resolve("middle one");
-  model.take("merge lines 4+1 and 5+1").resolve("middle two");
-  await until(() => memory.lineAt(2, 2) !== undefined && memory.lineAt(4, 2) !== undefined, "two built parents");
-  expect(expectProgress(leaves.map((_, i) => [0, i]), leaves.map((_, i) => leafLine(i)), 160, 214)).toBe(before);
+  await until(() => memory.lineAt(2, 2) !== undefined, "built parent");
+  // Published at once, although 179 rendered bytes are still above the 60-byte target.
+  expect(parts(memory)).toEqual([[0, 0], [0, 1], [1, 1], [0, 4], [0, 5], [0, 6], [0, 7]]);
+  expect(memory.status().viewBytes).toBe(179);
 
-  // The other two reach the target, so the whole batch is published at once.
+  model.take("merge lines 4+1 and 5+1").resolve("middle two");
+  await until(() => memory.lineAt(4, 2) !== undefined, "second built parent");
+  expect(parts(memory)).toEqual([[0, 0], [0, 1], [1, 1], [1, 2], [0, 6], [0, 7]]);
+  expect(memory.status().viewBytes).toBe(14 + 25 + 25 + 15 + 15 + 25 + 25);
+
   model.take("merge lines 0+1 and 1+1").resolve("left");
   model.take("merge lines 6+1 and 7+1").resolve("right");
-  await until(() => memory.status().viewBytes < 160, "one-step publication");
+  await until(() => parts(memory).length === 4, "four merged lines");
   expect(parts(memory)).toEqual([[1, 0], [1, 1], [1, 2], [1, 3]]);
+  expect(memory.status().viewBytes).toBe(14 + 9 + 15 + 15 + 10);
 });
 
-test("an append publishes held background merges even short of the target", async () => {
+test("an append after a published background merge keeps the tiling", async () => {
   const store = await openStore();
   const leaves = Array.from({ length: 8 }, (_, i) => `user: leaf-${i}`.padEnd(20, "."));
   for (const [i, text] of leaves.entries()) {
@@ -242,7 +238,8 @@ test("an append publishes held background merges even short of the target", asyn
   await until(() => model.calls.length === 4, "four held sibling merges");
   model.take("merge lines 2+1 and 3+1").resolve("middle one");
   await until(() => memory.lineAt(2, 2) !== undefined, "built parent");
-  expect(parts(memory)).toEqual(leaves.map((_, i) => [0, i]));
+  expect(parts(memory)).toEqual([[0, 0], [0, 1], [1, 1], [0, 4], [0, 5], [0, 6], [0, 7]]);
   memory.append("user", "next");
   expect(parts(memory).slice(0, 3)).toEqual([[0, 0], [0, 1], [1, 1]]);
+  expect(parts(memory).at(-1)).toEqual([0, 8]);
 });
