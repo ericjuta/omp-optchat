@@ -1627,7 +1627,7 @@ test("restart restores the persisted live tiling instead of replaying today's co
   const store = await openStore();
   seedTree(store, 4);
   const model = new Model();
-  const options = { nodeBytes: 16, viewBytes: 60 };
+  const options = { nodeBytes: 16, viewBytes: 96 };
   const memory = memoryFor(store, model, options);
   expect(addresses(memory)).toEqual(["0+1", "1+1", "2+1", "3+1"]);
 
@@ -1636,7 +1636,7 @@ test("restart restores the persisted live tiling instead of replaying today's co
   model.take("[m4]").resolve(leafReply("s4"));
   await until(() => store.nodes.has(nodeKey(0, 4)), "leaf 4 saved");
   expect(addresses(memory)).toEqual(["0+4", "4+1"]);
-  expect(memory.status().viewBytes).toBe(24);
+  expect(memory.status().viewBytes).toBe(48);
   const rendered = memory.render();
   const parts = memory.viewParts();
   await memory.close();
@@ -1646,12 +1646,12 @@ test("restart restores the persisted live tiling instead of replaying today's co
   const restored = memoryFor(restoredStore, restoredModel, options);
   expect(restored.render()).toBe(rendered);
   expect(restored.viewParts()).toEqual(parts);
-  expect(restored.status().viewBytes).toBe(24);
+  expect(restored.status().viewBytes).toBe(48);
   expect(await restored.settle()).toBe(true);
   await flush();
   expect(restoredModel.calls).toHaveLength(0);
-  // All five leaves fit exactly in 60 bytes now; reconstructing from them
-  // would incorrectly split the persisted 0+4 line back into four leaves.
+  // Five leaves no longer fit the 96-byte budget; rebuilding them would split
+  // the persisted 0+4 line back into four leaves.
   expect(restoredStore.viewSnapshot?.parts).toEqual([[2, 0], [0, 4]]);
 });
 
@@ -1686,15 +1686,12 @@ test("restart reproduces the compactor context of the next summary exactly", asy
   const leaf = model.take("[m10]");
   const before = leaf.request.context;
   expect(chatLines(before)).toEqual([
-    `0+4|${summary("n2-0")}`,
-    `4+4|${summary("n2-1")}`,
-    `8+1|${leafLine("s8")}`,
-    `9+1|${leafLine("s9", "talk")}`,
+    `0+8|${summary("n3-0")}`,
+    `8+2|${summary("p8-9")}`,
   ]);
   const beforeAddresses = chatLines(before).map((line) => line.slice(0, line.indexOf("|")));
-  expect(beforeAddresses).toEqual(["0+4", "4+4", "8+1", "9+1"]);
-  expect(beforeAddresses).not.toEqual(["0+8", "8+2"]);
-  expect(contextBytes(before)).toBe(48);
+  expect(beforeAddresses).toEqual(["0+8", "8+2"]);
+  expect(contextBytes(before)).toBe(24);
   expect(contextBytes(before)).toBeLessThan(60);
 
   const calls = model.calls.length;
@@ -1719,14 +1716,11 @@ test("restart reproduces the compactor context of the next summary exactly", asy
   const retry = restoredModel.take("[m10]");
   expect(retry.request.context).toBe(before);
   expect(chatLines(retry.request.context)).toEqual([
-    `0+4|${summary("n2-0")}`,
-    `4+4|${summary("n2-1")}`,
-    `8+1|${leafLine("s8")}`,
-    `9+1|${leafLine("s9", "talk")}`,
+    `0+8|${summary("n3-0")}`,
+    `8+2|${summary("p8-9")}`,
   ]);
   const retryAddresses = chatLines(retry.request.context).map((line) => line.slice(0, line.indexOf("|")));
-  expect(retryAddresses).toEqual(["0+4", "4+4", "8+1", "9+1"]);
-  expect(retryAddresses).not.toEqual(["0+8", "8+2"]);
+  expect(retryAddresses).toEqual(["0+8", "8+2"]);
   expect(restored.render()).toBe(rendered);
   retry.resolve(leafReply("s10"));
   await until(() => restoredStore.nodes.has(nodeKey(0, 10)), "retried leaf 10 saved");
@@ -1746,7 +1740,7 @@ test("a stale snapshot preserves its coarse prefix and admits only the durable m
   const memory = memoryFor(restoredStore, model, { nodeBytes: 16, viewBytes: 100 });
   expect(addresses(memory)).toEqual(["0+4", "4+1", "5+1"]);
   expect(memory.render()).toContain(`5+1|${PLACEHOLDER}`);
-  expect(memory.status().viewBytes).toBe(24 + utf8Bytes(PLACEHOLDER));
+  expect(memory.status().viewBytes).toBe(82);
   expect(restoredStore.viewSnapshot?.length).toBe(6);
   await until(() => model.open().length === 1, "unbuilt suffix leaf");
   const leaf = model.take("[m5]");
@@ -1755,7 +1749,7 @@ test("a stale snapshot preserves its coarse prefix and admits only the durable m
   leaf.resolve(leafReply("s5"));
   await until(() => restoredStore.nodes.has(nodeKey(0, 5)), "suffix summarized");
   expect(addresses(memory)).toEqual(["0+4", "4+1", "5+1"]);
-  expect(memory.status().viewBytes).toBe(36);
+  expect(memory.status().viewBytes).toBe(65);
   expect(await memory.settle()).toBe(true);
 });
 
@@ -1771,7 +1765,7 @@ test("a node durable before its snapshot is used on restart without rebuilding o
   const model = new Model();
   const memory = memoryFor(restoredStore, model, { nodeBytes: 16, viewBytes: 60 });
   expect(addresses(memory)).toEqual(["0+2", "2+1", "3+1"]);
-  expect(memory.status().viewBytes).toBe(50);
+  expect(memory.status().viewBytes).toBe(79);
   expect(restoredStore.viewSnapshot?.compacting).toBe(true);
   expect(restoredStore.viewSnapshot?.parts).toEqual([[1, 0], [0, 2], [0, 3]]);
   await until(() => model.open().length === 1, "remaining pair");
@@ -1779,8 +1773,9 @@ test("a node durable before its snapshot is used on restart without rebuilding o
   model.take("[s2]", "[s3]").resolve("[p2-3]....");
   await until(() => restoredStore.nodes.has(nodeKey(1, 1)), "remaining pair saved");
   expect(addresses(memory)).toEqual(["0+2", "2+2"]);
-  expect(memory.status().viewBytes).toBe(20);
-  expect(restoredStore.viewSnapshot?.compacting).toBe(false);
+  expect(memory.status().viewBytes).toBe(44);
+  // The batch stays active until the root pair can merge.
+  expect(restoredStore.viewSnapshot?.compacting).toBe(true);
 });
 
 test("a partial batch resumes after restart even below upper, then stops at half without splitting", async () => {
@@ -1791,7 +1786,7 @@ test("a partial batch resumes after restart even below upper, then stops at half
   const options = { nodeBytes: 16, viewBytes: 60 };
   const memory = memoryFor(store, model, options);
   expect(addresses(memory)).toEqual(["0+2", "2+1", "3+1"]);
-  expect(memory.status().viewBytes).toBe(50); // below 60, still above the batch's 30-byte target
+  expect(memory.status().viewBytes).toBe(79); // above the batch's 30-byte target
   expect(store.viewSnapshot?.compacting).toBe(true);
   await until(() => model.open().length === 1, "unfinished pair before shutdown");
   await memory.close();
@@ -1801,19 +1796,19 @@ test("a partial batch resumes after restart even below upper, then stops at half
   const restoredModel = new Model();
   const restored = memoryFor(restoredStore, restoredModel, options);
   expect(addresses(restored)).toEqual(["0+2", "2+1", "3+1"]);
-  expect(restored.status().viewBytes).toBe(50);
+  expect(restored.status().viewBytes).toBe(79);
   await until(() => restoredModel.open().length === 1, "resumed pair");
   restoredModel.take("[s2]", "[s3]").resolve("[p2-3]....");
   await until(() => restoredStore.nodes.has(nodeKey(1, 1)), "resumed pair saved");
   expect(addresses(restored)).toEqual(["0+2", "2+2"]);
-  expect(restored.status().viewBytes).toBe(20);
-  expect(restoredStore.viewSnapshot?.compacting).toBe(false);
+  expect(restored.status().viewBytes).toBe(44);
+  expect(restoredStore.viewSnapshot?.compacting).toBe(true);
   await until(() => restoredModel.open().length === 1, "top parent after both children");
   restoredModel.take("[p0-1]", "[p2-3]").resolve("top");
   await until(() => restoredStore.nodes.has(nodeKey(2, 0)), "top parent saved");
-  // This parent is now available, but neither a new batch nor a split is due.
-  expect(addresses(restored)).toEqual(["0+2", "2+2"]);
-  expect(restored.status().viewBytes).toBe(20);
+  // The active batch publishes the newly available merge at once.
+  expect(addresses(restored)).toEqual(["0+4"]);
+  expect(restored.status().viewBytes).toBe(22);
 });
 
 test("a store without a snapshot migrates once from the complete tree and persists that tiling", async () => {
@@ -1824,7 +1819,7 @@ test("a store without a snapshot migrates once from the complete tree and persis
   const model = new Model();
   const memory = memoryFor(store, model, { viewBytes: 50 });
   expect(addresses(memory)).toEqual(["0+8", "8+2"]);
-  expect(memory.status().viewBytes).toBe(24);
+  expect(memory.status().viewBytes).toBe(48);
   expect(store.viewSnapshot).toEqual({
     version: 2,
     length: 10,
@@ -1839,7 +1834,7 @@ test("a store without a snapshot migrates once from the complete tree and persis
   const restoredStore = await reopen(store);
   const restored = memoryFor(restoredStore, new Model(), { viewBytes: 1_000 });
   expect(addresses(restored)).toEqual(["0+8", "8+2"]);
-  expect(restored.status().viewBytes).toBe(24);
+  expect(restored.status().viewBytes).toBe(48);
 });
 
 test("a legacy version-1 snapshot keeps its main tiling and gains a compactor exactly once", async () => {
@@ -1874,32 +1869,33 @@ test("last-message age at T10 prefers 8+1|9+1 over 0+4|4+4", async () => {
   const store = await openStore();
   seedTree(store, 10, (l, i) => {
     if (l === 2) return i === 0 ? "AA" : "BB";
-    if (l === 0 && i >= 8) return i === 8 ? "eeee" : "ffff";
-    if (l === 1 && i === 4) return "N";
+    if (l === 0 && i >= 8) return (i === 8 ? "e" : "f").repeat(200);
+    if (l === 1 && i === 4) return "N".repeat(100);
     if (l === 3) return "O";
     return "x";
   });
   saveView(store, [[2, 0], [2, 1], [0, 8], [0, 9]]);
   const model = new Model();
-  const memory = memoryFor(store, model, { viewBytes: 10 });
-  // 12 > upper 10. Last-message ages: (10-9)/1 = 1 beats (10-7)/4 = .75.
-  // The newer pair reaches target 5 exactly; choosing the old pair first
-  // would need both merges and produce 0+8,8+2 instead.
+  const memory = memoryFor(store, model, { viewBytes: 300 });
+  // 438 > upper 300. Last-message ages: (10-9)/1 = 1 beats (10-7)/4 = .75.
+  // Only the newer, bigger pair reaches target 150 in one merge; choosing the
+  // old pair first would leave 0+8,8+2 after both merges.
   expect(addresses(memory)).toEqual(["0+4", "4+4", "8+2"]);
-  expect(memory.render()).toBe("<chat>\n0+4|AA\n4+4|BB\n8+2|N\n</chat>");
-  expect(memory.status().viewBytes).toBe(5);
+  expect(memory.render()).toBe(`<chat>\n0+4|AA\n4+4|BB\n8+2|${"N".repeat(100)}\n</chat>`);
+  expect(memory.status().viewBytes).toBe(14 + 7 + 7 + 105);
   await flush();
   expect(model.calls).toHaveLength(0);
 });
 
-test("main bytes sawtooth from upper to half and available parents do not retile between batches", async () => {
+test("main bytes sawtooth from upper to half as appends grow the view", async () => {
   const store = await openStore();
   seedTree(store, 8, (l) => (l === 0 ? "l".repeat(10) : "p".repeat(6)));
   // A leaf's stored line is "user: " + "llll", as long as the seeded "l" * 10.
   const model = new Model({ auto: (request) => request.instruction.includes("<input>\nuser:") ? "l".repeat(4) : "p".repeat(6) });
   const memory = memoryFor(store, model, { nodeBytes: 8, tries: 1, viewBytes: 80 });
-  expect(memory.status().viewBytes).toBe(80);
-  expect(addresses(memory)).toEqual(Array.from({ length: 8 }, (_, i) => `${i}+1`));
+  // Eight 15-byte lines plus the wrapper are already over 80: the first batch halves them.
+  expect(memory.status().viewBytes).toBe(36);
+  expect(addresses(memory)).toEqual(["0+4", "4+4"]);
   const built = (length: number) => {
     let count = 0;
     for (let width = 1; width <= length; width *= 2) count += Math.floor(length / width);
@@ -1912,20 +1908,20 @@ test("main bytes sawtooth from upper to half and available parents do not retile
 
   await appendAndFinish(8);
   expect(store.nodes.get(nodeKey(0, 8))?.text).toBe(`user: ${"l".repeat(4)}`);
-  expect(addresses(memory)).toEqual(["0+8", "8+1"]);
-  expect(memory.status().viewBytes).toBe(16);
+  expect(addresses(memory)).toEqual(["0+4", "4+4", "8+1"]);
+  expect(memory.status().viewBytes).toBe(51);
   const growth: number[] = [];
-  for (let i = 9; i <= 12; i++) {
+  for (let i = 9; i <= 11; i++) {
     await appendAndFinish(i);
-    expect(addresses(memory)).toEqual(["0+8", ...Array.from({ length: i - 7 }, (_, k) => `${k + 8}+1`)]);
     growth.push(memory.status().viewBytes);
   }
-  expect(growth).toEqual([26, 36, 46, 56]);
-  expect(store.nodes.has(nodeKey(2, 2))).toBe(true); // 8+4 is built but not yet selected
-  await appendAndFinish(13); // 56 + a 29-byte placeholder crosses upper 80
-  expect(addresses(memory)).toEqual(["0+8", "8+4", "12+1", "13+1"]);
-  expect(memory.status().viewBytes).toBe(32);
-  expect(memory.status().viewBytes).toBeLessThanOrEqual(40);
+  expect(growth).toEqual([66, 50, 66]);
+  expect(addresses(memory)).toEqual(["0+8", "8+2", "10+1", "11+1"]);
+  await appendAndFinish(12); // 81 rendered bytes cross upper 80 and the batch merges to 52
+  expect(addresses(memory)).toEqual(["0+8", "8+4", "12+1"]);
+  expect(store.nodes.has(nodeKey(2, 2))).toBe(true);
+  expect(memory.status().viewBytes).toBe(52);
+  expect(memory.status().viewBytes).toBeLessThanOrEqual(80);
 });
 
 test("compactor context has its own half-target batch and grows independently of the main tiling", async () => {
@@ -1935,19 +1931,19 @@ test("compactor context has its own half-target batch and grows independently of
   const memory = memoryFor(store, model, { nodeBytes: 16, viewBytes: 1_000, compactionViewBytes: 60 });
   const original = addresses(memory);
   expect(original).toEqual(Array.from({ length: 8 }, (_, i) => `${i}+1`));
-  expect(memory.status().viewBytes).toBe(96);
+  expect(memory.status().viewBytes).toBe(150);
   memory.append("user", "[m8] next long message");
   await until(() => model.open().length === 1, "leaf 8");
   const first = model.take("[m8]");
-  expect(chatLines(first.request.context)).toEqual([`0+4|${summary("n2-0")}`, `4+4|${summary("n2-1")}`]);
-  expect(contextBytes(first.request.context)).toBe(24);
+  expect(chatLines(first.request.context)).toEqual([`0+8|${summary("n3-0")}`]);
+  expect(contextBytes(first.request.context)).toBe(12);
   first.resolve(leafReply("s8"));
   await until(() => store.nodes.has(nodeKey(0, 8)), "leaf 8 saved");
   memory.append("talk", "[m9] another long message");
   await until(() => model.open().length === 1, "leaf 9");
   const second = model.take("[m9]");
-  expect(chatLines(second.request.context)).toEqual([`0+4|${summary("n2-0")}`, `4+4|${summary("n2-1")}`, `8+1|${leafLine("s8")}`]);
-  expect(contextBytes(second.request.context)).toBe(36);
+  expect(chatLines(second.request.context)).toEqual([`0+8|${summary("n3-0")}`, `8+1|${leafLine("s8")}`]);
+  expect(contextBytes(second.request.context)).toBe(24);
   expect(second.request.context).not.toContain(PLACEHOLDER);
   expect(addresses(memory)).toEqual([...original, "8+1", "9+1"]);
 });
@@ -1956,15 +1952,26 @@ test("a main-view batch refreshes compactor context even when its independent bu
   const store = await openStore();
   seedTree(store, 4);
   const model = new Model();
-  const memory = memoryFor(store, model, { nodeBytes: 16, viewBytes: 64, compactionViewBytes: 1_000 });
+  const memory = memoryFor(store, model, { nodeBytes: 16, viewBytes: 96, compactionViewBytes: 1_000 });
   expect(addresses(memory)).toEqual(["0+1", "1+1", "2+1", "3+1"]);
   memory.append("user", "[m4] full next message");
-  await until(() => model.open().length === 1, "leaf after main batch");
+  await until(() => model.open().length === 1, "leaf after the main batch");
   const leaf = model.take("[m4]");
+  // The batch waits for the appended line to be built: the compactor still
+  // shows every built leaf, and the main view keeps the new placeholder line.
+  expect(addresses(memory)).toEqual(["0+1", "1+1", "2+1", "3+1", "4+1"]);
+  expect(chatLines(leaf.request.context)).toEqual([
+    `0+1|${summary("n0-0")}`,
+    `1+1|${summary("n0-1")}`,
+    `2+1|${summary("n0-2")}`,
+    `3+1|${summary("n0-3")}`,
+  ]);
+  leaf.resolve(leafReply("s4"));
+  await until(() => store.nodes.has(nodeKey(0, 4)) && memory.status().pending === 0, "leaf 4 built");
   expect(addresses(memory)).toEqual(["0+4", "4+1"]);
-  expect(chatLines(leaf.request.context)).toEqual([`0+4|${summary("n2-0")}`]);
-  expect(leaf.request.context).not.toContain("[n0-");
-  expect(leaf.request.context).not.toContain(PLACEHOLDER);
+  expect(memory.status().viewBytes).toBe(48);
+  expect(memory.render()).not.toContain("[n0-");
+  expect(memory.render()).not.toContain(PLACEHOLDER);
   expect(leaf.request.instruction).toContain("<input>\nuser: [m4] full next message\n</input>");
 });
 
@@ -1991,27 +1998,30 @@ test("out-of-order concurrent merges use only the eligible built prefix and both
   expect(model.peak).toBe(4);
 });
 
-test("default main upper is 128000 bytes and an overflow batch reaches 64000 with a 16000-byte context", async () => {
+test("default main upper counts rendered bytes; an unbuilt leaf delays the batch and the compactor holds one line", async () => {
   const store = await openStore();
-  seedTree(store, 8, (l, i) => `[n${l}-${i}]`.padEnd(l === 0 ? 16_000 : 8_000, "."));
+  // Eight 15993-byte summaries plus headers and the wrapper are exactly 127998.
+  seedTree(store, 8, (l, i) => `[n${l}-${i}]`.padEnd(l === 0 ? 15_993 : 8_000, "."));
   const model = new Model();
   const memory = memoryFor(store, model);
-  expect(memory.status().viewBytes).toBe(128_000);
+  expect(memory.status().viewBytes).toBe(127_998);
   expect(addresses(memory)).toEqual(Array.from({ length: 8 }, (_, i) => `${i}+1`));
   memory.append("user", `[m8] ${"x".repeat(600)}`);
-  expect(addresses(memory)).toEqual(["0+2", "2+2", "4+2", "6+1", "7+1", "8+1"]);
-  expect(memory.status().viewBytes).toBe(56_000 + utf8Bytes(PLACEHOLDER));
-  expect(memory.status().viewBytes).toBeLessThanOrEqual(64_000);
+  // Over upper, but the appended line is unbuilt: the batch waits for it.
+  expect(addresses(memory)).toEqual([...Array.from({ length: 8 }, (_, i) => `${i}+1`), "8+1"]);
+  expect(memory.status().viewBytes).toBe(128_032);
   await until(() => model.open().length === 1, "default-budget leaf");
   const leaf = model.take("[m8]");
   expect(leaf.request.instruction).toContain("at most 512 bytes");
   expect(leaf.request.instruction).toContain("(about 70 words), the length of this ruler:");
   expect(leaf.request.instruction.split("\n")).toContain("-".repeat(512));
-  expect(chatLines(leaf.request.context)).toEqual([
-    `0+4|${"[n2-0]".padEnd(8_000, ".")}`,
-    `4+4|${"[n2-1]".padEnd(8_000, ".")}`,
-  ]);
-  expect(contextBytes(leaf.request.context)).toBe(16_000);
+  expect(chatLines(leaf.request.context)).toEqual([`0+8|${"[n3-0]".padEnd(8_000, ".")}`]);
+  expect(contextBytes(leaf.request.context)).toBe(8_000);
+  leaf.resolve(leafReply("s8"));
+  await until(() => store.nodes.has(nodeKey(0, 8)) && memory.status().pending === 0, "leaf 8 built");
+  expect(addresses(memory)).toEqual(["0+2", "2+2", "4+2", "6+1", "7+1", "8+1"]);
+  expect(memory.status().viewBytes).toBe(56_042);
+  expect(memory.status().viewBytes).toBeLessThanOrEqual(64_000);
 });
 
 test("default compactor context grows through 32000 bytes before a batch returns it to 16000", async () => {
@@ -2039,10 +2049,10 @@ test("default compactor context grows through 32000 bytes before a batch returns
   await until(() => model.open().some((call) => label(call) === "[n1-0]+[p2-3]"), "top pair");
   model.take("[n1-0]", "[p2-3]").resolve("[p0-3]".padEnd(8_000, "."));
   await until(() => store.nodes.has(nodeKey(2, 0)), "top pair saved");
-  // Available parents alone do not compact a context exactly at upper.
+  // The top pair closed the compactor batch: the next leaf sees its 8000-byte line.
   append(4);
   await until(() => model.open().length === 1, "leaf 4");
-  expect(contextBytes(model.take("[m4]").request.context)).toBe(32_000);
+  expect(contextBytes(model.take("[m4]").request.context)).toBe(8_000);
   model.take("[m4]").resolve(leafReply("s4"));
   await until(() => store.nodes.has(nodeKey(0, 4)), "leaf 4 saved");
   append(5);
@@ -2053,7 +2063,7 @@ test("default compactor context grows through 32000 bytes before a batch returns
   expect(memory.status().viewBytes).toBeGreaterThan(32_000);
 });
 
-test("view budget counts UTF-8 bytes of summaries, not UTF-16 units", async () => {
+test("view budget counts UTF-8 bytes of rendered lines, not UTF-16 units", async () => {
   const store = await openStore();
   store.append("user", "[m0] seeded message");
   store.append("user", "[m1] seeded message");
@@ -2062,21 +2072,22 @@ test("view budget counts UTF-8 bytes of summaries, not UTF-16 units", async () =
   saveText(store, 1, 0, "p");
   const model = new Model();
 
-  // 40 bytes in 20 UTF-16 units.
+  // Each line is 25 UTF-8 bytes (20 from the summary) in 15 UTF-16 units.
   const tight = memoryFor(store, model, { viewBytes: 30 });
   expect(addresses(tight)).toEqual(["0+2"]);
-  expect(tight.status().viewBytes).toBe(1);
+  expect(tight.status().viewBytes).toBe(20);
   await tight.close();
 
   const restored = memoryFor(store, model, { viewBytes: 40 });
   expect(addresses(restored)).toEqual(["0+2"]); // a larger budget never splits a saved tiling
-  expect(restored.status().viewBytes).toBe(1);
+  expect(restored.status().viewBytes).toBe(20);
 
   const separate = await openStore();
   seedTree(separate, 2, (l) => l === 0 ? "é".repeat(10) : "p");
-  const roomy = memoryFor(separate, new Model(), { viewBytes: 40 });
+  // 14 wrapper bytes plus two 25-byte lines: exactly 64, so no batch starts.
+  const roomy = memoryFor(separate, new Model(), { viewBytes: 64 });
   expect(addresses(roomy)).toEqual(["0+1", "1+1"]);
-  expect(roomy.status().viewBytes).toBe(40);
+  expect(roomy.status().viewBytes).toBe(64);
 });
 
 test("zoom of one message returns bounded byte pages whose cursor reassembles the exact source", async () => {

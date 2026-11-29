@@ -412,7 +412,6 @@ function pack(items: readonly string[], budget: number): string[][] {
 }
 
 const PLACEHOLDER = "(not summarized yet: zoom it)";
-const PLACEHOLDER_BYTES = utf8Bytes(PLACEHOLDER);
 const flatten = (text: string): string => text.replace(/\r\n|\r|\n/g, " ");
 
 /** The last `budget` UTF-8 bytes of `text`, never starting inside a character. */
@@ -457,6 +456,8 @@ function memoryRecord(message: Message): boolean {
 }
 
 const chat = (lines: string[]): string => ["<chat>", ...lines, "</chat>"].join("\n");
+/** `<chat>\n</chat>`: the wrapper every view byte budget includes. */
+const CHAT_WRAPPER_BYTES = utf8Bytes("<chat>\n</chat>");
 
 function samePairs(
   a: ReadonlyArray<readonly [number, number]>,
@@ -476,6 +477,32 @@ function sameSnapshot(saved: Store["viewSnapshot"], next: ViewSnapshot): boolean
     saved.compactor.compacting === next.compactor.compacting &&
     samePairs(saved.compactor.parts, next.compactor.parts);
 }
+/**
+ * Index of the most due adjacent sibling pair whose parent node exists: the
+ * largest `(end - last) / width`, where `last` is the pair's last message. A
+ * tie goes to the earlier (older) pair. Returns -1 when no such pair is
+ * adjacent. Shared with the durable ports; the conformance fixture pins it.
+ */
+export function mostDuePair(
+  parts: readonly ViewPart[],
+  end: number,
+  has: (l: number, i: number) => boolean,
+): number {
+  let best = -1;
+  let due = -Infinity;
+  for (let j = 0; j + 1 < parts.length; j++) {
+    const a = parts[j]!;
+    const b = parts[j + 1]!;
+    if (a.l !== b.l || a.i % 2 !== 0 || b.i !== a.i + 1 || !has(a.l + 1, a.i / 2)) continue;
+    const age = (end - ((a.i + 2) * 2 ** a.l - 1)) / 2 ** a.l;
+    if (age > due) {
+      best = j;
+      due = age;
+    }
+  }
+  return best;
+}
+
 
 function positive(value: number | undefined, fallback: number, name: string): number {
   const result = value ?? fallback;
@@ -582,7 +609,7 @@ export class Memory {
     this.compactor = {
       length: saved?.length ?? 0,
       parts: compactorParts,
-      bytes: compactorParts.reduce((sum, part) => sum + (this.node(part)?.size ?? 0), 0),
+      bytes: this.size(compactorParts),
       pending: saved?.compacting ?? true,
     };
     this.advanceFirst();
@@ -870,36 +897,36 @@ export class Memory {
     return `${part.i * n}+${n}|${flatten(this.node(part)?.text ?? PLACEHOLDER)}`;
   }
 
+  /** The rendered bytes, exactly what `render()` would emit: wrapper plus one line each. */
+  private lineBytes(part: ViewPart): number {
+    return utf8Bytes(this.renderPart(part)) + 1;
+  }
+
   private size(parts: readonly ViewPart[]): number {
-    let bytes = 0;
-    for (const part of parts) bytes += this.node(part)?.size ?? PLACEHOLDER_BYTES;
+    let bytes = CHAT_WRAPPER_BYTES;
+    for (const part of parts) bytes += this.lineBytes(part);
     return bytes;
+  }
+
+  /** Whether any adjacent sibling pair could merge, built parent or not. */
+  private siblingPair(parts: readonly ViewPart[]): boolean {
+    for (let j = 0; j + 1 < parts.length; j++) {
+      const a = parts[j]!;
+      if (a.l === parts[j + 1]!.l && a.i % 2 === 0 && parts[j + 1]!.i === a.i + 1) return true;
+    }
+    return false;
   }
 
   /** Merge oldest equal-due siblings. Age is measured at exclusive `end` from
    * the pair's LAST message, not its first: at T=10, 8+1|9+1 precedes 0+4|4+4. */
   private coarsen(parts: ViewPart[], bytes: number, target: number, end: number): number {
     while (bytes > target) {
-      let best = -1;
-      let due = -1;
-      let parent: TreeNode | undefined;
-      for (let j = 0; j + 1 < parts.length; j++) {
-        const a = parts[j]!;
-        const b = parts[j + 1]!;
-        if (a.l !== b.l || a.i % 2 !== 0 || b.i !== a.i + 1) continue;
-        const candidate = this.store.nodes.get(nodeKey(a.l + 1, a.i / 2));
-        if (!candidate) continue;
-        const width = 2 ** a.l;
-        const age = (end - ((a.i + 2) * width - 1)) / width;
-        if (age > due) {
-          best = j;
-          due = age;
-          parent = candidate;
-        }
-      }
-      if (best < 0 || !parent) break;
-      bytes += parent.size - this.node(parts[best]!)!.size - this.node(parts[best + 1]!)!.size;
-      parts.splice(best, 2, { l: parent.l, i: parent.i });
+      const best = mostDuePair(parts, end, (l, i) => this.store.nodes.has(nodeKey(l, i)));
+      if (best < 0) break;
+      const left = parts[best]!;
+      const parent = { l: left.l + 1, i: left.i / 2 };
+      bytes += this.lineBytes(parent) - this.lineBytes(left) - this.lineBytes(parts[best + 1]!);
+      parts.splice(best, 2, parent);
     }
     return bytes;
   }
@@ -910,28 +937,26 @@ export class Memory {
 
   /**
    * Publishes a main tiling and the compactor derived from it. Both are durable
-   * in one snapshot before any of them becomes the live state. A `background` commit (a node completed, no new
-   * message) publishes merges only when they bring the view down to its target in one go; otherwise the tiling
-   * stays as it is until the next append, so the lines before the tail stay byte-identical between turns.
+   * in one snapshot before any of them becomes the live state. A batch starts only when every view line is built
+   * and the rendered view is over budget; it then merges the most due pairs until the half-budget target holds.
+   * The batch stays active while the view remains over target and a sibling pair is left.
    */
-  private commit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background = false): void {
+  private commit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false): void {
     const length = this.store.messages.length;
-    let bytes = this.size(proposed);
     let view = proposed;
-    let compacting = this.compacting || (!preserveMain && bytes > this.budget);
+    let bytes = this.size(view);
+    let target = this.compacting ? this.target : undefined;
+    if (!preserveMain && target === undefined && bytes > this.budget && view.every((part) => this.node(part))) {
+      target = this.target;
+    }
     let merged = false;
-    if (compacting && !preserveMain) {
+    if (target !== undefined && !preserveMain) {
       view = proposed.slice();
       const count = view.length;
-      bytes = this.coarsen(view, bytes, this.target, length);
+      bytes = this.coarsen(view, bytes, target, length);
       merged = view.length !== count;
-      compacting = bytes > this.target;
-      if (background && merged && compacting) {
-        view = proposed;
-        bytes = this.size(proposed);
-        merged = false;
-      }
     }
+    const compacting = preserveMain ? this.compacting : target !== undefined && bytes > target && this.siblingPair(view);
     // Restore an unchanged compactor exactly, including its pending latch. A
     // merely available parent is not an event that may rewrite a saved prefix.
     const compactor = preserveCompactor && !merged
@@ -958,7 +983,7 @@ export class Memory {
   /** Extends the built-prefix compactor from `previous`; pure except for node reads. */
   private advance(previous: Compactor, view: readonly ViewPart[], reset: boolean): Compactor {
     const next: Compactor = reset
-      ? { length: 0, parts: [], bytes: 0, pending: true }
+      ? { length: 0, parts: [], bytes: this.size([]), pending: true }
       : { length: previous.length, parts: previous.parts.slice(), bytes: previous.bytes, pending: previous.pending };
     for (const part of view) {
       const width = 2 ** part.l;
@@ -969,7 +994,7 @@ export class Memory {
       if (!node) break;
       next.parts.push(part);
       next.length = end;
-      next.bytes += node.size;
+      next.bytes += this.lineBytes(part);
     }
     if (next.bytes > this.compactionBudget) next.pending = true;
     if (next.pending) {
@@ -1215,7 +1240,7 @@ export class Memory {
     if (part.l === 0) this.unbuilt--;
     this.advanceFirst();
     this.enqueueParent(part);
-    this.commit(this.view, false, false, true);
+    this.commit(this.view, false, false);
   }
 
   /**
