@@ -57,8 +57,10 @@ kept name, path or directive.
   the stored lines for the blind read (amendment 1); its sizes are not used and both passes stay under
   the 300-call cap (baseline 88 + ~90, candidate 72 + ~72).
 - The provider route reported no cost, so real spend is unknown; calls are what the cap bounds.
-- Reply text stays in the gitignored run directories (`runs/length-20261205`, `runs/length-20261205-text`).
-  This report keeps sizes, counts and verdicts only.
+- The numeric rows stay in the gitignored `runs/length-20261205` (sizes and counts only). The second
+  pass's stored lines and its per-task verdicts lived in a throwaway checkout that was removed after
+  the read; only the tally above (31 baseline, 24 candidate, 5 ties) survives. That is enough to apply
+  the rule and not enough to re-adjudicate a single pair.
 
 ## What this closes and what it opens
 
