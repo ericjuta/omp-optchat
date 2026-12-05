@@ -185,13 +185,13 @@ Aggregate admission is limited to 128 MiB, 256 daily files, and 100,000 records.
 - `/optchat export /path/to/history.html` creates a self-contained, navigable HTML history. Treat it as private.
 - `/optchat import /path/to/history.txt` imports plain text as a note. JSONL accepts stored kinds and strict metadata. All records and images undergo validation before append.
 - `/optchat new` starts a fresh, empty chat. This session's memory must be open, and the agent must be idle. The command asks first when the UI can.
-- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30). Without `--delete` nothing is removed. With it, each one is deleted unless a live writer holds its lease or it is this session's own store.
+- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30): worktree and directory stores, the default `optchat` store itself, and the archives `/optchat new` made of it (`optchat.<stamp>`). Without `--delete` nothing is removed. With it, each one is deleted unless a live writer holds its lease or it is this session's own store.
 
 Imports explicitly downgrade tool-success/error claims to historical imported outcomes. Those claims cannot become host-observed completion. A live host `isError: false` proves only that the linked tool invocation returned without a host tool error. It does not prove process exit, passing tests, or project completion. Reopening new `toolOutcome` metadata requires version 0.16.0 or newer. Older stores without it remain readable.
 
 `/optchat new` moves the current store unchanged to a sibling archive named `<dir>.<UTC stamp>`. For example, it can create `chat.20261013T081500Z`, with a numeric suffix if that name is taken. An empty store then opens at the original path. Reopen the old chat with `--optchat-dir <archive>`. OMP's own `/new` deliberately keeps the same OptChat memory. Use `/optchat new` to reset it.
 
-`/optchat prune` reads directory entries only; it never opens a store. It sizes each store from its files, treats a store whose writer lease socket answers as live, and deletes a store's whole directory tree, log and summaries included. That is a deliberate exception to the append-only rule, and it never runs without `--delete`.
+`/optchat prune` reads directory entries only; it never opens a store. It sizes each store from the files in its `main/`, `tree/` and `images/` directories (one level deep, no further), treats a store whose writer lease socket answers as live, and deletes a store's whole directory tree, log and summaries included. That is a deliberate exception to the append-only rule, and it never runs without `--delete`.
 
 ### Continuation checks
 

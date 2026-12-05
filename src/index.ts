@@ -67,7 +67,7 @@ import { captureWaitReports, captureWorkReports, type ArtifactPathSource, type C
 import { parseCoordination, type ImageAttachment, type ImageMimeType, type MessageMetadata, type WorkMetadata } from "./archive.js";
 import { CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, type CompactionRequest, type Summarize } from "./memory.js";
 import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, VIEW_DOC } from "./prompts.js";
-import { pruneStores, storeBytesLabel, storeRoots } from "./prune.js";
+import { pruneStores, storeBytesLabel } from "./prune.js";
 import { nextArchivePath, Store, StoreLeaseConflictError, type Kind, type Message } from "./store.js";
 import { boundedGateError, hostJudge, judgeWithin, sessionFallbackOf, utf8Length, type JudgeFactory, type NamedJudge } from "./system1/judge.js";
 import { counted, GATE_KEYS, GATE_LABEL, GATE_PURPOSE, GateCounts, GateSpend, INACTIVE_REASON, type GateKey, type Judging } from "./system1/gates.js";
@@ -2239,10 +2239,10 @@ class OptChat {
 			}
 			throw new Error("usage: /optchat prune [--days N] [--delete]");
 		}
-		const roots = storeRoots(this.pi.pi.getAgentDir());
+		const agentDirectory = this.pi.pi.getAgentDir();
 		const keep = this.store?.directory ?? this.config?.directory ?? "";
-		const results = await pruneStores(roots, { days, remove, keep });
-		if (results.length === 0) return `OptChat prune: no store or archive under ${roots.join(", ")} is older than ${days} days.`;
+		const results = await pruneStores(agentDirectory, { days, remove, keep });
+		if (results.length === 0) return `OptChat prune: no store or archive under ${agentDirectory} is older than ${days} days.`;
 		const total = results.reduce((sum, entry) => sum + entry.bytes, 0);
 		const removed = results.filter((entry) => entry.kept === undefined);
 		const freed = removed.reduce((sum, entry) => sum + entry.bytes, 0);

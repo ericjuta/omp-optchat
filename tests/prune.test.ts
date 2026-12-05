@@ -75,38 +75,66 @@ describe("findStores", () => {
   });
   const agentOf = (): string => agent;
 
-  test("finds only store directories under the roots, with their size and newest write; a bound filters by age", async () => {
-    const dirs = storeRoots(agentOf());
-    const old = makeStore(dirs[0]!, "chat-old", 60);
-    const fresh = makeStore(dirs[1]!, "repo-abc", 1);
-    makeStranger(dirs[0]!, "not-a-store");
+  test("finds worktree and directory stores, with their size and newest write; a bound filters by age", async () => {
+    const [defaultStore, worktrees, dirs] = storeRoots(agentOf());
+    const old = makeStore(worktrees!, "chat-old", 60);
+    const fresh = makeStore(dirs!, "repo-abc", 1);
+    makeStranger(worktrees!, "not-a-store");
+    expect(defaultStore).toBe(join(agentOf(), "optchat"));
 
-    const all = await findStores(dirs);
+    const all = await findStores(agentOf());
     expect(all.map((entry) => entry.path).sort()).toEqual([old, fresh].sort());
     expect(all.find((entry) => entry.path === old)!.archived).toBe(false);
 
-    const stale = await findStores(dirs, Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const stale = await findStores(agentOf(), Date.now() - 30 * 24 * 60 * 60 * 1000);
     expect(stale.map((entry) => entry.path)).toEqual([old]);
   });
 
-  test("an archive is marked archived, and a missing root is simply empty", async () => {
-    const dirs = storeRoots(agentOf());
-    makeStore(dirs[0]!, "chat.20261013T081500Z", 40);
-    const found = await findStores([dirs[0]!, join(agentOf(), "absent")]);
-    expect(found).toHaveLength(1);
-    expect(found[0]!.archived).toBe(true);
+  test("the default store and the archives beside it are listed too", async () => {
+    // `optchat` is the default store itself, so `/optchat new` archives it to `optchat.<stamp>` in the agent directory.
+    const live = makeStore(agentOf(), "optchat", 60, 4096);
+    const older = makeStore(agentOf(), "optchat.20261013T081500Z", 90);
+    const again = makeStore(agentOf(), "optchat.20261013T081500Z-2", 120);
+    makeStranger(agentOf(), "optchat-notes");
+    makeStranger(agentOf(), "optchat-dirs");
+
+    const found = await findStores(agentOf());
+    expect(found.map((entry) => entry.path).sort()).toEqual([live, older, again].sort());
+    expect(found.find((entry) => entry.path === older)!.archived).toBe(true);
+    expect(found.find((entry) => entry.path === again)!.archived).toBe(true);
+    expect(found.find((entry) => entry.path === live)!.archived).toBe(false);
+  });
+
+  test("a store's size counts the files in its stream directories, and nothing nested deeper than one level", async () => {
+    const store = join(storeRoots(agentOf())[1]!, "chat-streams");
+    // A real store keeps `main/`, `tree/` and `images/` as directories, each holding its own files.
+    for (const name of ["main", "tree", "images"]) mkdirSync(join(store, name), { recursive: true, mode: 0o700 });
+    mkdirSync(join(store, "tree", "nested"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(store, "main", "2026-01-01.jsonl"), "a".repeat(3000));
+    writeFileSync(join(store, "tree", "2026-01-01.jsonl"), "b".repeat(2000));
+    writeFileSync(join(store, "images", "x.png"), "c".repeat(1000));
+    writeFileSync(join(store, "view.json"), "d".repeat(40));
+    writeFileSync(join(store, "tree", "nested", "stranger"), "e".repeat(999_999));
+
+    const [entry] = await findStores(agentOf());
+    expect(entry!.bytes).toBe(3000 + 2000 + 1000 + 40);
+  });
+
+  test("a missing agent directory is simply empty", async () => {
+    expect(await findStores(join(agentOf(), "absent"))).toEqual([]);
   });
 });
 
 describe("pruneStores", () => {
   test("lists without deleting, keeps the live and current stores, and deletes only the rest with remove", async () => {
-    const dirs = storeRoots(makeAgent());
-    const stale = makeStore(dirs[0]!, "chat-stale", 60);
-    const held = makeStore(dirs[0]!, "chat-held", 60);
-    const current = makeStore(dirs[1]!, "repo-current", 60);
+    const agent = makeAgent();
+    const dirs = storeRoots(agent);
+    const stale = makeStore(dirs[1]!, "chat-stale", 60);
+    const held = makeStore(dirs[1]!, "chat-held", 60);
+    const current = makeStore(dirs[2]!, "repo-current", 60);
     const lease = await holdLease(held);
     try {
-      const listing = await pruneStores(dirs, { days: 30, remove: false, keep: current });
+      const listing = await pruneStores(agent, { days: 30, remove: false, keep: current });
       expect(listing.map((entry) => [entry.path, entry.kept])).toEqual(expect.arrayContaining([
         [stale, "listed"],
         [held, "live"],
@@ -114,7 +142,7 @@ describe("pruneStores", () => {
       ]));
       expect(existsSync(stale)).toBe(true);
 
-      const removed = await pruneStores(dirs, { days: 30, remove: true, keep: current });
+      const removed = await pruneStores(agent, { days: 30, remove: true, keep: current });
       expect(removed.find((entry) => entry.path === stale)!.kept).toBeUndefined();
       expect(existsSync(stale)).toBe(false);
       expect(existsSync(held)).toBe(true);
@@ -123,26 +151,41 @@ describe("pruneStores", () => {
       await lease.stop();
     }
     // Once the writer stops, the held store is stale too and is removed.
-    expect((await pruneStores(dirs, { days: 30, remove: true, keep: current })).find((entry) => entry.path === held)!.kept).toBeUndefined();
+    expect((await pruneStores(agent, { days: 30, remove: true, keep: current })).find((entry) => entry.path === held)!.kept).toBeUndefined();
     expect(existsSync(held)).toBe(false);
+    expect(existsSync(current)).toBe(true);
+  });
+
+  test("a stale default store is kept when it is this session's, and removed otherwise", async () => {
+    const agent = makeAgent();
+    const store = makeStore(agent, "optchat", 60);
+    const archive = makeStore(agent, "optchat.20261013T081500Z", 60);
+
+    const kept = await pruneStores(agent, { days: 30, remove: true, keep: store });
+    expect(kept.find((entry) => entry.path === store)!.kept).toBe("current");
+    expect(existsSync(store)).toBe(true);
+    expect(existsSync(archive)).toBe(false);
+
+    const removed = await pruneStores(agent, { days: 30, remove: true, keep: "" });
+    expect(removed.find((entry) => entry.path === store)!.kept).toBeUndefined();
+    expect(existsSync(store)).toBe(false);
   });
 
   test("a store younger than the bound is left alone", async () => {
     const dirs = storeRoots(makeAgent());
-    const fresh = makeStore(dirs[0]!, "chat-fresh", 2);
-    expect(await pruneStores(dirs, { days: 30, remove: true, keep: "" })).toEqual([]);
+    const fresh = makeStore(dirs[1]!, "chat-fresh", 2);
+    expect(await pruneStores(join(dirs[1]!, "..", ".."), { days: 30, remove: true, keep: "" })).toEqual([]);
     expect(existsSync(fresh)).toBe(true);
   });
 });
 
 describe("/optchat prune", () => {
   test("lists stale stores under the agent directory, refuses a bad argument, and deletes only with --delete", async () => {
-    // The fake host's agent directory is its store directory, so its store roots live inside it.
     const agent = mkdtempSync(join(tmpdir(), "optchat-prune-cmd-"));
     roots.push(agent);
     const dirs = storeRoots(agent);
     for (const dir of dirs) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const stale = makeStore(dirs[0]!, "chat-stale", 60);
+    const stale = makeStore(dirs[1]!, "chat-stale", 60);
     const host = await openFakeHost(createOptChat(), {
       directory: agent,
       flags: { ...ALL_GATES_OFF, ...SMALL_NODES },

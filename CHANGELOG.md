@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- `/optchat prune` now lists and reclaims the default store. `optchat` is the store itself, not a folder of stores, so the old scan skipped it and the `optchat.<stamp>` archives `/optchat new` leaves beside it; both are listed now, and the current-session and live-writer exclusions still apply. `pruneStores` and `findStores` take the OMP agent directory instead of the three roots.
+- `/optchat prune` sizes a store from its `main/`, `tree/` and `images/` files. It counted only loose files and `images/`, so logs and summaries were missing: 90 stores measured 103 MB against 461 MB on disk. The walk stops one level down.
+
 ## 0.17.0 — 2026-12-05
 - The test harnesses and the loopback fixtures run against OMP 19.4.5, the newest SDK. Every fixture model now carries the `identity` the SDK's transport reads, and a fixture answers a provider-registration probe (`GET /v1/models`, engine-detect paths such as `/.well-known/serviceinfo`) with 404 instead of failing the run; only a chat request is still recorded. The plugin itself needs no change: a host resolves its own models, which always carry an identity.
 - `zoom` on an invalid address now names one that works: the aligned line of that length, or `zoom(id, 1)` for one message. A line that is merely not summarized yet says so instead of reading like a bad address. The earlier `No line id+n.` prefix is unchanged, so callers that match it still do.
