@@ -2980,6 +2980,8 @@ async function withFakeHost(
   const timestamp = (): number => (lastTimestamp = Math.max(Date.now(), lastTimestamp + 1));
   const model = {
     provider: "fake", id: "fake", name: "Fake", api: "openai-completions",
+    // OMP 19's transport reads `identity.class`; a model from the catalog's `buildModel` always has it.
+    identity: { class: "unknown" },
     reasoning: false, input: ["text"], contextWindow: 128_000, maxTokens: 1_024,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };

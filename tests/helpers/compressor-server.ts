@@ -55,6 +55,8 @@ export async function startCompressorServer(replies: readonly (string | Response
     name: "Compressor",
     api: "openai-completions",
     provider: "fake",
+    // OMP 19's transport reads `identity.class`; a model from `buildModel` always has it.
+    identity: { class: "unknown" },
     baseUrl: `http://127.0.0.1:${server.port}/v1`,
     reasoning: false,
     input: ["text"],

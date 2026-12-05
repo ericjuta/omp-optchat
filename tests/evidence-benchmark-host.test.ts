@@ -114,12 +114,30 @@ describe("offline fixture server", () => {
 		}
 	});
 
-	test("refuses an unscripted route", async () => {
+	test("answers a registration probe 404 without recording it", async () => {
 		const server = await startOfflineServer({ reply: () => ({ text: "x" }) });
 		try {
+			// OMP 19.4 GETs a custom provider's model list and engine-detect paths when it registers one.
 			const response = await fetch(`${server.baseUrl.replace("/v1", "")}/v1/models`);
 			expect(response.status).toBe(404);
-			expect(server.violations.length).toBe(1);
+			expect(server.violations).toEqual([]);
+			expect(server.requests).toEqual([]);
+		} finally {
+			await server.close();
+		}
+	});
+
+	test("answers any non-chat route 404 without serving it", async () => {
+		const server = await startOfflineServer({ reply: () => ({ text: "must not be served" }) });
+		try {
+			const origin = server.baseUrl.replace(/\/v1$/, "");
+			const posted = await fetch(`${origin}/v1/completions`, { method: "POST", body: "{}" });
+			expect(posted.status).toBe(404);
+			expect(await posted.text()).not.toContain("must not be served");
+			const probed = await fetch(`${origin}/.well-known/serviceinfo`);
+			expect(probed.status).toBe(404);
+			expect(server.violations).toEqual([]);
+			expect(server.requests).toEqual([]);
 		} finally {
 			await server.close();
 		}

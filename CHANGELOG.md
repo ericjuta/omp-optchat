@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-05
+- The test harnesses and the loopback fixtures run against OMP 19.4.5, the newest SDK. Every fixture model now carries the `identity` the SDK's transport reads, and a fixture answers a provider-registration probe (`GET /v1/models`, engine-detect paths such as `/.well-known/serviceinfo`) with 404 instead of failing the run; only a chat request is still recorded. The plugin itself needs no change: a host resolves its own models, which always carry an identity.
 - `zoom` on an invalid address now names one that works: the aligned line of that length, or `zoom(id, 1)` for one message. A line that is merely not summarized yet says so instead of reading like a bad address. The earlier `No line id+n.` prefix is unchanged, so callers that match it still do.
 - `chat_search` names the words a `kind` or `before` bound hid. On a zero-hit query, a word that reads zero under the bound but appears without it is listed with its unfiltered count, so a caller does not re-run the same filtered shape.
 - `work` on a miss lists up to five recently recorded work names, and says that a host job id such as `bg_7` is not a work name. It no longer leaves the model guessing a name it cannot know.

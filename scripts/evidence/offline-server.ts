@@ -2,10 +2,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 
 /**
- * In-process loopback Chat Completions endpoint for fixture mode. Every request is recorded. Only
- * fixture models (`optchat-smoke-*` wire ids or `optchat-smoke/*`) reach the injected reply hook;
- * anything else, from any non-loopback peer, or on any other route is refused with HTTP 500 and
- * recorded as a violation. Nothing is served except what `reply` scripts.
+ * In-process loopback Chat Completions endpoint for fixture mode. Every chat request is recorded.
+ * Only a fixture model reaches the reply hook; another model, a non-loopback peer or another chat
+ * route is refused as a violation, so a stray request can never pass as a fixture answer.
+ *
+ * OMP 19.4 probes a custom provider's base URL when it registers one: `GET /v1/models` for its
+ * model list, and compat engine detection paths such as `/.well-known/serviceinfo` or `/live`.
+ * Those probes are answered 404 and are not recorded as requests or violations.
  */
 
 export interface FixtureRequest {
@@ -75,14 +78,21 @@ async function handle(
 	const chunks: Buffer[] = [];
 	for await (const chunk of request) chunks.push(Buffer.from(chunk));
 	const path = request.url ?? "";
-	const sequence = requests.length + 1;
 	const remote = request.socket.remoteAddress ?? "";
+	if (LOOPBACK[remote] !== true) return refuse(response, violations, `non-loopback peer ${remote}`);
+	// A registration probe is not a model request: answer it plainly so the host falls back to the
+	// provider's declared models, and keep it out of the fixture's request log and violations.
+	if (path !== CHAT_PATH) {
+		response.writeHead(404, { "content-type": "application/json" });
+		response.end(JSON.stringify({ error: { message: "optchat fixture: not a chat route", type: "fixture_probe" } }));
+		return;
+	}
+	const sequence = requests.length + 1;
 	const body = parseBody(chunks);
 	const model = typeof body?.model === "string" ? body.model : null;
 	const record: FixtureRequest = { sequence, method: request.method ?? "", path, model, body };
 	requests.push(record);
-	if (LOOPBACK[remote] !== true) return refuse(response, violations, `non-loopback peer ${remote}`);
-	if (request.method !== "POST" || path !== CHAT_PATH) return refuse(response, violations, `unscripted route ${request.method} ${path}`, 404);
+	if (request.method !== "POST") return refuse(response, violations, `unscripted route ${request.method} ${path}`, 404);
 	if (model === null || !FIXTURE_MODEL.test(model)) return refuse(response, violations, `non-fixture model ${model ?? "<none>"}`);
 	let scripted: FixtureReply;
 	try {

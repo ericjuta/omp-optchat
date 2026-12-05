@@ -597,8 +597,12 @@ async function main(): Promise<void> {
       "Use only the frozen synthetic parent archive. Execute the assigned zoom, then yield the requested public report.", "",
     ].join("\n"));
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+      // OMP 19.4 GETs a custom provider's model list and engine-detect paths when it registers one.
+      // A probe is not a model request: it never reaches the scripted replies.
+      if (new URL(request.url).pathname !== "/v1/chat/completions") {
+        return Response.json({ error: { message: "smoke fixture: not a chat route" } }, { status: 404 });
+      }
       try {
-        assert.equal(new URL(request.url).pathname, "/v1/chat/completions", "unexpected fixture API path");
         assert.equal(request.method, "POST", "fixture only accepts inference POST");
         return answer(object(await request.json() as Json, "request"));
       } catch (error) {
