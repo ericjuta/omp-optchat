@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { DEFAULTS, fallbackStoreDirectory, globalStoreDirectory } from "../src/config.ts";
 import { createOptChat } from "../src/index.ts";
 import { hostCompactionSummaryInTurn } from "../src/prompts.ts";
-import { appendMetric, METRICS_FILE, readCompressorSpend, type CompressorUsage } from "../src/metrics.ts";
+import { appendMetric, METRICS_FILE, readCompressorSpend, readJudgmentSpend, type CompressorUsage } from "../src/metrics.ts";
 import { startCompressorServer, type CompressorServer } from "./helpers/compressor-server.ts";
 import { fakeJudge, noul } from "./helpers/fake-judge.ts";
 import { openFakeHost, type FakeHost, type HostMessage } from "./helpers/fake-host.ts";
@@ -488,6 +488,52 @@ describe("rules rows", () => {
     appendMetric(metrics, { type: "rules", at: USAGE.at, pRule: 0.9, pSentenceMax: null, sentences: 1, cutoff: 0.8, added: true });
     expect(readCompressorSpend(metrics)).toEqual({ calls: 0, reportedUsd: 0, unknownCost: 0 });
     expect(await statusOf(host)).not.toContain("compressor spend");
+  });
+});
+
+describe("judgment rows", () => {
+  const FLAGS = { ...SMALL_NODES, "no-optchat-prefetch": true, "no-optchat-value-score": true, "no-optchat-recall": true } as const;
+
+  test("a gate's judge calls become one counts-only row per turn, and status reports its spend", async () => {
+    const { host } = await harness.open({ flags: FLAGS, routes: { ruleWhen: RULE_TEXT } });
+    const metrics = join(host.directory, METRICS_FILE);
+    const rule = host.user(RULE_TEXT);
+    await host.context([rule]);
+    await until(() => hasNotice(host, RULE_ADDED), "the rule to be added");
+    const reply = host.assistant("Understood.");
+    // Turn end flushes the pending spend as a row.
+    await host.fire("agent_end", { messages: [rule, reply], willContinue: false });
+    await until(() => rowsOfType(metrics, "judgment").length === 1, "the judgment row");
+
+    const [row] = rowsOfType(metrics, "judgment");
+    expect(row).toMatchObject({ type: "judgment", gate: "rules", calls: 1, failures: 0, input: 0, output: 0, unknownCost: 0 });
+    expect(isIso(row!.at)).toBe(true);
+    // Counts only: no rule text or user message reaches the sink.
+    expect(readFileSync(metrics, "utf8")).not.toContain("French");
+
+    // Status sums the row: the fixture judge reports a zero cost, which is known, not unknown.
+    expect(await statusOf(host)).toContain("judge spend (this store): rules 1 calls $0.0000");
+    // A judgment row is not a compressor call.
+    expect(readCompressorSpend(metrics)).toEqual({ calls: 0, reportedUsd: 0, unknownCost: 0 });
+  });
+});
+
+describe("readJudgmentSpend", () => {
+  test("sums per gate, treats a missing cost as unknown and ignores other rows and torn lines", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "optchat-judge-")));
+    roots.push(root);
+    const path = join(root, METRICS_FILE);
+    expect(readJudgmentSpend(path).size).toBe(0);
+    const base = { type: "judgment", at: USAGE.at, calls: 1, failures: 0, input: 10, output: 0, reportedUsd: 0.25, unknownCost: 0, ms: 5 } as const;
+    appendMetric(path, { ...base, gate: "rules" });
+    appendMetric(path, { ...base, gate: "rules", failures: 1, reportedUsd: 0, unknownCost: 1 });
+    appendMetric(path, { ...base, gate: "prefetch" });
+    appendMetric(path, USAGE);
+    await Bun.write(path, `${readFileSync(path, "utf8")}{"type":"judgment","gate":"ru`);
+    expect(Object.fromEntries(readJudgmentSpend(path))).toEqual({
+      rules: { calls: 2, failures: 1, reportedUsd: 0.25, unknownCost: 1 },
+      prefetch: { calls: 1, failures: 0, reportedUsd: 0.25, unknownCost: 0 },
+    });
   });
 });
 

@@ -125,8 +125,35 @@ export interface RulesRow {
 	readonly added: boolean;
 }
 
+/** The gate keys a judgment row can name, in status order. */
+export const JUDGMENT_GATES = ["rules", "prefetch", "value-score", "recall"] as const;
+export type JudgmentGate = (typeof JUDGMENT_GATES)[number];
+
+/**
+ * Judge spend for one gate since its previous row (`type: "judgment"`): counts, tokens, reported cost and failures,
+ * never a question, a state, an answer or a model's text. Written at most once per gate per minute, so a busy gate
+ * costs one small row a minute instead of one per judgment.
+ */
+export interface JudgmentRow {
+	readonly type: "judgment";
+	readonly at: string;
+	readonly gate: JudgmentGate;
+	/** Judge calls that returned, including ones answered wholly from the host's answer cache. */
+	readonly calls: number;
+	/** Calls that threw; they may still have been billed. */
+	readonly failures: number;
+	readonly input: number;
+	readonly output: number;
+	/** Sum of the reported cost over `calls`; calls that reported none are in `unknownCost`. */
+	readonly reportedUsd: number;
+	/** Calls whose result reported no finite cost, never counted as $0. */
+	readonly unknownCost: number;
+	/** Summed wall time of these judgments. */
+	readonly ms: number;
+}
+
 /** Every row type the sink holds. */
-export type MetricRow = CompressorUsage | HostCompactionRow | RequestRefusalRow | RulesRow;
+export type MetricRow = CompressorUsage | HostCompactionRow | RequestRefusalRow | RulesRow | JudgmentRow;
 
 /** Bounds provider error text for diagnostics: control characters removed, at most 200 characters. */
 export function boundedProviderError(value: unknown): string | null {
@@ -150,6 +177,51 @@ export interface CompressorSpend {
 	/** Sum of the reported `costUsd` values; calls without one are counted in `unknownCost`, never as zero. */
 	readonly reportedUsd: number;
 	readonly unknownCost: number;
+}
+
+/** Judge spend for one gate, summed over its judgment rows in a metric sink. */
+export interface JudgmentSpend {
+	readonly calls: number;
+	readonly failures: number;
+	readonly reportedUsd: number;
+	readonly unknownCost: number;
+}
+
+function isJudgmentRow(value: unknown): value is JudgmentRow {
+	if (value === null || typeof value !== "object") return false;
+	if (!("type" in value) || value.type !== "judgment") return false;
+	if (!("gate" in value) || typeof value.gate !== "string") return false;
+	return (JUDGMENT_GATES as readonly string[]).includes(value.gate);
+}
+
+export function readJudgmentSpend(path: string): Map<JudgmentGate, JudgmentSpend> {
+	let raw: string;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return new Map();
+		throw error;
+	}
+	const spend = new Map<JudgmentGate, JudgmentSpend>();
+	for (const line of raw.split("\n")) {
+		if (!line.trim()) continue;
+		let value: unknown;
+		try {
+			value = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (!isJudgmentRow(value)) continue;
+		// A hand-edited or torn line can still hold a non-number; count it as zero, never as NaN.
+		const prior = spend.get(value.gate);
+		spend.set(value.gate, {
+			calls: (prior?.calls ?? 0) + (Number.isFinite(value.calls) ? value.calls : 0),
+			failures: (prior?.failures ?? 0) + (Number.isFinite(value.failures) ? value.failures : 0),
+			reportedUsd: (prior?.reportedUsd ?? 0) + (Number.isFinite(value.reportedUsd) ? value.reportedUsd : 0),
+			unknownCost: (prior?.unknownCost ?? 0) + (Number.isFinite(value.unknownCost) ? value.unknownCost : 0),
+		});
+	}
+	return spend;
 }
 
 /**

@@ -54,6 +54,7 @@ import {
 	boundedProviderError,
 	METRICS_FILE,
 	readCompressorSpend,
+	readJudgmentSpend,
 	type CompressorUsage,
 	type HostCompactionCancelReason,
 	type HostCompactionRow,
@@ -66,9 +67,10 @@ import { captureWaitReports, captureWorkReports, type ArtifactPathSource, type C
 import { parseCoordination, type ImageAttachment, type ImageMimeType, type MessageMetadata, type WorkMetadata } from "./archive.js";
 import { CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, type CompactionRequest, type Summarize } from "./memory.js";
 import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, VIEW_DOC } from "./prompts.js";
+import { pruneStores, storeBytesLabel, storeRoots } from "./prune.js";
 import { nextArchivePath, Store, StoreLeaseConflictError, type Kind, type Message } from "./store.js";
 import { boundedGateError, hostJudge, judgeWithin, sessionFallbackOf, utf8Length, type JudgeFactory, type NamedJudge } from "./system1/judge.js";
-import { counted, GATE_KEYS, GATE_LABEL, GATE_PURPOSE, GateCounts, INACTIVE_REASON, type GateKey, type Judging } from "./system1/gates.js";
+import { counted, GATE_KEYS, GATE_LABEL, GATE_PURPOSE, GateCounts, GateSpend, INACTIVE_REASON, type GateKey, type Judging } from "./system1/gates.js";
 import { LEDGER_FILE, RuleLedger, renderRules, type Rule } from "./system1/ledger.js";
 import { prefetchBlock, PREFETCH_MS } from "./system1/prefetch.js";
 import { recall, registerRecallTool, renderRecall } from "./system1/recall.js";
@@ -353,6 +355,22 @@ function findWork(
 		}
 	}
 	return undefined;
+}
+
+/** Up to `count` names a captured work record answers to, newest first, for a failed lookup's advice. */
+function recentWorkNames(messages: readonly Message[], before: number, count = 5): string[] {
+	const names: string[] = [];
+	const seen = new Set<string>();
+	for (let index = messages.length - 1; index >= 0 && names.length < count; index--) {
+		const message = messages[index]!;
+		const work = message.metadata?.work;
+		if (!work || message.i >= before) continue;
+		const name = work.name ?? work.id ?? work.agentId;
+		if (name === undefined || seen.has(name)) continue;
+		seen.add(name);
+		names.push(name);
+	}
+	return names;
 }
 
 /**
@@ -714,6 +732,8 @@ class OptChat {
 	private gateFailure: string | undefined;
 	/** Per-gate judge calls, failures and outcomes, in memory, for `/optchat status` only. */
 	private counts = new GateCounts();
+	/** Per-gate judge spend, written as one counts-only `judgment` row per gate per minute. */
+	private readonly spend = new GateSpend((row) => this.record(row));
 	private ready: Promise<void> = Promise.resolve();
 	/** A passive run stays passive through steering, retries and queued continuations. */
 	private passiveRunOpen = false;
@@ -1163,7 +1183,16 @@ class OptChat {
 	private workEnvelope(name: string, offset: number, before: number): WorkEnvelope {
 		const store = this.openStore();
 		const found = findWork(store.messages, name, before);
-		if (!found) throw new Error(`no captured work is recorded as "${name}"`);
+		if (!found) {
+			const names = recentWorkNames(store.messages, before);
+			const known = names.length === 0
+				? "this chat holds no captured work yet"
+				: `recent recorded work: ${names.join(", ")}`;
+			const hint = /^(?:bg|job|task)_?\d+$/i.test(name)
+				? " A host job id such as bg_N is not a work name; open work by the report's name or agent id."
+				: "";
+			throw new Error(`no captured work is recorded as "${name}".${hint} ${known}.`);
+		}
 		const page = this.withImages(store.readMessagePage(found.message.i, offset), found.message.i, 1, offset);
 		return { page, messageId: found.message.i, source: found.work.source, completeness: found.work.completeness };
 	}
@@ -1965,6 +1994,7 @@ class OptChat {
 			this.releaseMainWaits();
 			// Retries and queued continuations stay in the turn.
 			if (willContinue) return;
+			this.spend.flush();
 			this.turn = undefined;
 			// A prompt cancelled before its first request stays in the log, unanswered.
 			this.logNew([]);
@@ -2120,6 +2150,7 @@ class OptChat {
 		await this.logChain;
 		// Triage still judging gets a short wait, then is abandoned: it must never write once the store closes.
 		await this.settleTriage();
+		this.spend.flush();
 		this.triageAbort.abort();
 		this.rules?.close();
 		this.rules = undefined;
@@ -2183,6 +2214,46 @@ class OptChat {
 			);
 		}
 		return `OptChat started a new chat. The previous chat is archived at ${archive}; reopen it with --optchat-dir ${archive}.`;
+	}
+
+	/**
+	 * `/optchat prune [--days N] [--delete]`: lists stores and archives under the OMP agent directory whose newest write
+	 * is older than N days (default 30), and with `--delete` removes each one no live writer holds and this session does
+	 * not own. Without `--delete` nothing is removed. A store's log and summaries go with it.
+	 */
+	private async pruneCommand(argument: string, ctx: ExtensionCommandContext): Promise<string> {
+		let days = 30;
+		let remove = false;
+		const words = argument.split(/\s+/).filter(Boolean);
+		for (let index = 0; index < words.length; index++) {
+			const word = words[index]!;
+			if (word === "--delete") {
+				remove = true;
+				continue;
+			}
+			if (word === "--days") {
+				const value = words[++index];
+				if (value === undefined || !/^\d+$/.test(value) || Number(value) < 1) throw new Error("usage: /optchat prune [--days N] [--delete]");
+				days = Number(value);
+				continue;
+			}
+			throw new Error("usage: /optchat prune [--days N] [--delete]");
+		}
+		const roots = storeRoots(this.pi.pi.getAgentDir());
+		const keep = this.store?.directory ?? this.config?.directory ?? "";
+		const results = await pruneStores(roots, { days, remove, keep });
+		if (results.length === 0) return `OptChat prune: no store or archive under ${roots.join(", ")} is older than ${days} days.`;
+		const total = results.reduce((sum, entry) => sum + entry.bytes, 0);
+		const removed = results.filter((entry) => entry.kept === undefined);
+		const freed = removed.reduce((sum, entry) => sum + entry.bytes, 0);
+		const lines = results.map((entry) => {
+			const action = entry.kept === "current" ? "current session: kept" : entry.kept === "live" ? "open by another writer: kept" : entry.kept === "listed" ? "listed only" : "removed";
+			return `${storeBytesLabel(entry.bytes)}  ${entry.path}  (${action})`;
+		});
+		const head = remove
+			? `OptChat prune: ${removed.length} of ${results.length} items older than ${days} days removed, ${storeBytesLabel(freed)} freed; ${storeBytesLabel(total - freed)} kept.`
+			: `OptChat prune: ${results.length} items older than ${days} days, ${storeBytesLabel(total)} total. Nothing was removed; add --delete.`;
+		return [head, ...lines].join("\n");
 	}
 
 	/** The directory a new chat replaces. Needs this session's memory open and the agent idle, as `import` does. */
@@ -2269,8 +2340,11 @@ class OptChat {
 				case "new":
 					ctx.ui.notify(await this.startNewChat(ctx), "info");
 					return;
+				case "prune":
+					ctx.ui.notify(await this.pruneCommand(argument, ctx), "info");
+					return;
 				default:
-					throw new Error(`unknown subcommand "${action}" (use status, view, explain, index, export PATH, import PATH, rules [remove ID] or new)`);
+					throw new Error(`unknown subcommand "${action}" (use status, view, explain, index, export PATH, import PATH, rules [remove ID], new or prune [--days N] [--delete])`);
 			}
 		} catch (error) {
 			ctx.ui.notify(`/optchat ${action}: ${errorText(error)}`, "error");
@@ -2293,6 +2367,31 @@ class OptChat {
 			return `compressor spend (this store): ${calls} calls, $${reportedUsd.toFixed(4)} reported for ${known}; cost unknown for ${unknownCost}`;
 		} catch (error) {
 			return `compressor spend (this store): unavailable (${errorText(error)})`;
+		}
+	}
+
+	/**
+	 * Judge calls and their reported cost for this store, per gate, from its metric sink; undefined while none were
+	 * recorded. A judgment that reported no cost is unknown, never $0.
+	 */
+	private judgmentSpendLine(): string | undefined {
+		const store = this.store;
+		if (store === undefined) return undefined;
+		// Pending in-memory spend is flushed here so status reports what this session spent, not only earlier rows.
+		this.spend.flush();
+		try {
+			const spend = readJudgmentSpend(this.metricsFile(store));
+			if (spend.size === 0) return undefined;
+			const parts = [...spend.entries()].map(([gate, entry]) => {
+				const known = entry.calls - entry.unknownCost;
+				const failures = entry.failures === 0 ? "" : `, ${entry.failures} failed`;
+				if (entry.unknownCost === 0) return `${gate} ${entry.calls} calls $${entry.reportedUsd.toFixed(4)}${failures}`;
+				if (known === 0) return `${gate} ${entry.calls} calls cost unknown${failures}`;
+				return `${gate} ${entry.calls} calls $${entry.reportedUsd.toFixed(4)} for ${known}, ${entry.unknownCost} unknown${failures}`;
+			});
+			return `judge spend (this store): ${parts.join("; ")}`;
+		} catch (error) {
+			return `judge spend (this store): unavailable (${errorText(error)})`;
 		}
 	}
 
@@ -2324,6 +2423,8 @@ class OptChat {
 		}
 		const spend = this.compressorSpendLine();
 		if (spend) lines.push(spend);
+		const judgeSpend = this.judgmentSpendLine();
+		if (judgeSpend) lines.push(judgeSpend);
 		lines.push(...this.gateStatus());
 		lines.push(
 			`stateless OpenAI: ${process.env.PI_OPENAI_STATEFUL === "0" ? "requested (PI_OPENAI_STATEFUL=0)" : "not set; official OpenAI main requests may chain responses"}`,
@@ -2356,7 +2457,14 @@ class OptChat {
 		const judge = this.factoryJudge(ctx, gate);
 		if (!judge) return { kind: "none" };
 		if (sessionFallbackOf(judge)) return { kind: "inactive" };
-		return { kind: "judge", judge: counted(judge, () => this.counts.add(gate, "calls")) };
+		return {
+			kind: "judge",
+			judge: counted(judge, {
+				call: () => this.counts.add(gate, "calls"),
+				done: (usage, ms) => this.spend.done(gate, usage, ms),
+				failed: () => this.spend.failed(gate),
+			}),
+		};
 	}
 
 	/** Records the latest System One failure for `/optchat status`, bounded and without model output. */

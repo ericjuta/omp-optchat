@@ -102,6 +102,7 @@ The model receives the settled historical summary view before your new message. 
 - The default `depth` is 1, which is the same as `zoom(id, n)`.
 - `zoom(id, 1, offset)` returns one 16 KB page of the original record, cut on a UTF-8 boundary, plus its stored images.
 - Follow `details.next` until it is `null`. Together, the pages reproduce the record byte for byte.
+- An invalid address names one that works: the aligned line of that length, or `zoom(id, 1)` for one message. For example, `No line 3+2. Try zoom(2, 2) for the aligned line, or zoom(3, 1) for one message.` A line that is only not summarized yet says so.
 
 `chat_search(text, kind, limit, before)` searches original messages, not summaries. It finds messages that contain every whitespace-separated word of `text`, without regard to case, newest first. This can recover names, paths, numbers, and errors that a summary dropped.
 
@@ -110,6 +111,7 @@ The model receives the settled historical summary view before your new message. 
 - `limit` accepts 1 to 50 hits. The default is 10.
 - `before` accepts 1 or more and returns only messages with an id below it.
 - Each hit shows its id, kind, and a snippet of about 240 bytes. Open it with `zoom(id, 1)`.
+- A zero-hit query of two or more words reports how many messages contain each word alone under the same bounds, so one word can be dropped. When a `kind` or `before` bound is set and a word reads zero under it, one more line names that word's count without the bound: `[your kind or before filter hid these words: "notify" 3 without the filter; search again without it]`. The bound, not the chat, hid the hits.
 - If older hits remain, the last line gives `before=<id>` for the next call.
 - Memory tool calls and search, recall, or evidence results never appear as hits.
 
@@ -156,6 +158,8 @@ Conservative explicit forms can establish state. Examples are `Use port 5432 for
 
 The scan is limited to 256 messages, 256 KiB, 4 KiB per source, 64 events, and one second. Incomplete coverage cannot establish current state. `--no-optchat-decisions` removes this tool.
 
+A `work` lookup that finds nothing names up to five recently recorded work names, so the next call can use one. A name shaped like a host job id (`bg_7`, `job_12`, `task_3`) also gets one line saying that a job id is not a work name: open a report by its name or agent id.
+
 `chat_work({question?, name?, limit?, before?})` discovers captured reports and calls explicitly associated with them. Reused names remain separate captures. Missing host call, run, or report identifiers stay unknown. The tool does not infer them from prose.
 
 Each result includes completeness, capture time, and exact `zoom` citations. `work(name)` still selects the newest name match. Discovery scans at most 2,048 records/256 KiB and returns at most 20 captures. `--no-optchat-work-discovery` removes this tool.
@@ -181,10 +185,13 @@ Aggregate admission is limited to 128 MiB, 256 daily files, and 100,000 records.
 - `/optchat export /path/to/history.html` creates a self-contained, navigable HTML history. Treat it as private.
 - `/optchat import /path/to/history.txt` imports plain text as a note. JSONL accepts stored kinds and strict metadata. All records and images undergo validation before append.
 - `/optchat new` starts a fresh, empty chat. This session's memory must be open, and the agent must be idle. The command asks first when the UI can.
+- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30). Without `--delete` nothing is removed. With it, each one is deleted unless a live writer holds its lease or it is this session's own store.
 
 Imports explicitly downgrade tool-success/error claims to historical imported outcomes. Those claims cannot become host-observed completion. A live host `isError: false` proves only that the linked tool invocation returned without a host tool error. It does not prove process exit, passing tests, or project completion. Reopening new `toolOutcome` metadata requires version 0.16.0 or newer. Older stores without it remain readable.
 
 `/optchat new` moves the current store unchanged to a sibling archive named `<dir>.<UTC stamp>`. For example, it can create `chat.20261013T081500Z`, with a numeric suffix if that name is taken. An empty store then opens at the original path. Reopen the old chat with `--optchat-dir <archive>`. OMP's own `/new` deliberately keeps the same OptChat memory. Use `/optchat new` to reset it.
+
+`/optchat prune` reads directory entries only; it never opens a store. It sizes each store from its files, treats a store whose writer lease socket answers as live, and deletes a store's whole directory tree, log and summaries included. That is a deliberate exception to the append-only rule, and it never runs without `--delete`.
 
 ### Continuation checks
 
@@ -470,6 +477,7 @@ The same file holds three other row types with no message or error text:
 - `host-compaction`: one row for each host compaction OptChat answered. Fields are `at`, `outcome`, a closed `reason` when cancelled, and `tokensBefore`. Outcomes are `marker`, `cut-moved`, `cut-in-turn`, or `cancelled`. The `cut` diagnostic records the decision branch, proposed drop counts, anchor kind and position, whether a durable recovery pointer exists, and the two byte totals when OptChat compared them. It never includes the pointer itself, any entry IDs, or summary text.
 - `request-refusal`: one row when OptChat aborts a context request. It records `at`, a fixed `reason` such as `turn-missing` or `settle-timeout`, the host message count, and open-turn and recovery flags. Abandoned waits, passive sessions, and compressor provider refusals do not produce this row. If there is no writable metric sink, `/optchat status` still shows the last refusal label for the current session.
 - `rules`: one row per triage. Fields include `at`, the judge's P(rule) for the message, the highest per-sentence P(rule), and the sentence count. It also records the `--optchat-rule-add` cutoff and whether any rule was written. It never stores message or rule text.
+- `judgment`: System One judge spend for one gate, written at most once per gate per minute and again at turn end, shutdown, and `/optchat status`. Fields are `at`, `gate` (`rules`, `prefetch`, `value-score`, or `recall`), `calls`, `failures`, summed `input` and `output` tokens, `reportedUsd`, `unknownCost`, and `ms`. It never stores a question, state, answer, or model text. A judgment answered wholly from the host's answer cache still counts as a call with zero tokens. `/optchat status` sums these rows into one `judge spend (this store)` line per gate.
 
 Only compressor rows count as calls. A line without a `type`, written before rows had types, is a compressor row. `/optchat status` shows the store's call count and sum of reported costs. A call without a reported cost still counts and appears as unknown, never as $0. `/optchat new` archives the file with the old chat.
 

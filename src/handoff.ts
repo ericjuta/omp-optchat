@@ -261,12 +261,19 @@ export function registerMemoryTools(
 					: "drop a word that few or no messages contain";
 				lines.push(`[no message has every word; messages containing each word: ${counts}; ${advice}]`);
 			}
+			if (result.termCountsUnfiltered !== undefined) {
+				const hidden = result.termCountsUnfiltered
+					.map(({ term, messages }) => `"${term}" ${messages} without the filter`)
+					.join(", ");
+				lines.push(`[your kind or before filter hid these words: ${hidden}; search again without it]`);
+			}
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],
 				details: {
 					hits: result.hits.map((hit) => hit.id),
 					next: result.next,
 					...(result.termCounts === undefined ? {} : { termCounts: result.termCounts }),
+					...(result.termCountsUnfiltered === undefined ? {} : { termCountsUnfiltered: result.termCountsUnfiltered }),
 				},
 			};
 		},

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- `zoom` on an invalid address now names one that works: the aligned line of that length, or `zoom(id, 1)` for one message. A line that is merely not summarized yet says so instead of reading like a bad address. The earlier `No line id+n.` prefix is unchanged, so callers that match it still do.
+- `chat_search` names the words a `kind` or `before` bound hid. On a zero-hit query, a word that reads zero under the bound but appears without it is listed with its unfiltered count, so a caller does not re-run the same filtered shape.
+- `work` on a miss lists up to five recently recorded work names, and says that a host job id such as `bg_7` is not a work name. It no longer leaves the model guessing a name it cannot know.
+- New `judgment` metric row and a `judge spend (this store)` line in `/optchat status`: System One judge calls, failures, tokens and reported cost per gate, written at most once a gate per minute and at turn end, shutdown and status. Counts only; no question, state, answer or model text reaches the sink. Before this, gate spend was recoverable only from the host's session journal.
+- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30); with `--delete` it removes each that no live writer holds and that is not this session's store. Without `--delete` nothing is removed. It reads directory entries only and never opens a store.
+- Measured, not adopted: asking merge compactions for 32 bytes of headroom (`evals/compressor/report-20261205-merge-headroom.md`). On the same 60 real merge nodes it cut first replies over the limit from 20 of 60 to 7, calls from 88 to 72 and retry misses from 6 of 28 to 2 of 12, with no stored line over 512 bytes (median 478 → 464). It missed the pre-registered first-fit gain (13, not 15) and the blind quality read preferred the baseline 31 to 24; rejected, and the compressor is unchanged.
+
 ## 0.16.9 — 2026-11-26
 - The compressor's "Too long" feedback now also names the amount to remove ("Remove at least N bytes (about W words)"). On 60 real merge nodes with `gpt-6.1-terra` (`length-20261126`, pre-registered in `plans/optchat-jev.md`), 6 of 29 retries missed the byte limit again, against 15 of 33 before; no stored line was over 512 bytes, against 2; the median stored line was 466 bytes against 474. One sample per arm on one model; the first-reply miss rate (about a third of merges) is unchanged.
 

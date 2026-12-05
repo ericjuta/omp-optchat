@@ -1199,6 +1199,18 @@ describe("a wait result in the chat log", () => {
     await expect(host.callTool("work", { name: "bg_3" })).rejects.toThrow();
   });
 
+  test("a work miss lists the recorded names and says a host job id is not a work name", async () => {
+    const host = await open();
+    await waitTurn(host, waitResult([AUDIT]));
+    const missing = await host.callTool("work", { name: "bg_999" }).catch((error: Error) => error.message);
+    expect(missing).toContain('no captured work is recorded as "bg_999"');
+    expect(missing).toContain("A host job id such as bg_N is not a work name");
+    expect(missing).toContain("recent recorded work: HostCompaction");
+    const other = await host.callTool("work", { name: "Nobody" }).catch((error: Error) => error.message);
+    expect(other).toContain("recent recorded work: HostCompaction");
+    expect(other).not.toContain("bg_N is not a work name");
+  });
+
   test("a wait that only snapshots a job the host already delivered leaves the delivered report as the work", async () => {
     const host = await open();
     const delivered = {

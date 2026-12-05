@@ -134,6 +134,11 @@ export interface SearchResult {
    * kind and `before` bounds, contain each word alone, so a caller can see which word to drop.
    */
   readonly termCounts?: ReadonlyArray<{ readonly term: string; readonly messages: number }>;
+  /**
+   * Only with a `kind` or `before` bound, and only for a term whose count under those bounds is zero while the same
+   * term appears in an unbounded message: the unfiltered count, so a caller sees that its own filter hid the hits.
+   */
+  readonly termCountsUnfiltered?: ReadonlyArray<{ readonly term: string; readonly messages: number }>;
 }
 
 /** Structured zoom result. `next` is the byte offset of the following page, or null. */
@@ -697,9 +702,11 @@ export class Memory {
     }
     if (hits.length > 0) return { hits, next: null };
     const distinct = [...new Set(terms)];
-    if (distinct.length < 2) return { hits, next: null };
+    const bounded = kind !== undefined || before !== undefined;
+    if (distinct.length < 2 && !bounded) return { hits, next: null };
     const counts = new Array<number>(distinct.length).fill(0);
-    for (let id = Math.min(before ?? messages.length, messages.length) - 1; id >= 0; id--) {
+    const bound = Math.min(before ?? messages.length, messages.length);
+    for (let id = bound - 1; id >= 0; id--) {
       const message = messages[id]!;
       if ((kind !== undefined && message.kind !== kind) || memoryRecord(message)) continue;
       const lower = message.text.toLowerCase();
@@ -707,7 +714,24 @@ export class Memory {
         if (lower.includes(term)) counts[k]!++;
       });
     }
-    return { hits, next: null, termCounts: distinct.map((term, k) => ({ term, messages: counts[k]! })) };
+    const result: { termCounts?: SearchResult["termCounts"]; termCountsUnfiltered?: SearchResult["termCountsUnfiltered"] } = {};
+    if (distinct.length >= 2) result.termCounts = distinct.map((term, k) => ({ term, messages: counts[k]! }));
+    // A filter that hid every hit is worth naming once: count each masked-out word over the whole chat.
+    const masked = bounded ? distinct.map((_, k) => k).filter((k) => counts[k] === 0) : [];
+    if (masked.length > 0) {
+      const wide = new Array<number>(masked.length).fill(0);
+      for (let id = messages.length - 1; id >= 0; id--) {
+        const message = messages[id]!;
+        if (memoryRecord(message)) continue;
+        const lower = message.text.toLowerCase();
+        masked.forEach((k, j) => {
+          if (lower.includes(distinct[k]!)) wide[j]!++;
+        });
+      }
+      const found = masked.flatMap((k, j) => (wide[j]! > 0 ? [{ term: distinct[k]!, messages: wide[j]! }] : []));
+      if (found.length > 0) result.termCountsUnfiltered = found;
+    }
+    return { hits, next: null, ...result };
   }
 
   /** The lowest stored row id explicitly linked to this tool call, or undefined without a proven association. */
@@ -783,7 +807,7 @@ export class Memory {
       !Number.isSafeInteger(n) || n <= 0 || 2 ** level !== n || !Number.isInteger(level) ||
       id % n !== 0 || id > length - n
     ) {
-      throw new RangeError(`No line ${id}+${n}.`);
+      throw new RangeError(`No line ${id}+${n}.${this.zoomAdvice(id, n)}`);
     }
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new RangeError("offset must be a nonnegative safe integer");
@@ -808,9 +832,33 @@ export class Memory {
     const width = 2 ** depth;
     const parts: ViewPart[] = [];
     for (let k = 0; k < width; k++) parts.push({ l: level - depth, i: (id / n) * width + k });
-    if (parts.some((part) => !this.node(part))) throw new RangeError(`No line ${id}+${n}.`);
+    if (parts.some((part) => !this.node(part))) {
+      throw new RangeError(`No line ${id}+${n}. That line is not summarized yet; zoom(id, 1) opens one message.`);
+    }
     const text = parts.map((part) => this.renderPart(part)).join("\n");
     return { text, next: null, totalBytes: utf8Bytes(text), offset: 0 };
+  }
+
+  /**
+   * One bounded sentence after a `No line id+n` error, naming an address that works: the aligned multiple of n, the
+   * last line of that length, or `zoom(id, 1)` for one message. Empty when nothing more can be said.
+   */
+  private zoomAdvice(id: number, n: number): string {
+    const length = this.store.messages.length;
+    if (!Number.isSafeInteger(n) || n <= 0 || (n & (n - 1)) !== 0) return " n must be a power of two.";
+    if (!Number.isSafeInteger(id) || id < 0) return " Message ids are nonnegative integers, as in the view.";
+    if (n > length) {
+      return length === 0
+        ? " This chat holds no messages yet."
+        : ` This chat holds ${length} messages, fewer than ${n}; zoom(id, 1) opens one message.`;
+    }
+    const hints: string[] = [];
+    const lastStart = Math.floor((length - n) / n) * n;
+    const aligned = Math.min(Math.floor(id / n) * n, lastStart);
+    if (n > 1 && aligned !== id && aligned >= 0) hints.push(`zoom(${aligned}, ${n}) for the aligned line`);
+    if (n > 1 && id < length) hints.push(`zoom(${id}, 1) for one message`);
+    if (n === 1) hints.push(`zoom(${Math.min(id, length - 1)}, 1) for the newest message`);
+    return hints.length === 0 ? ` This chat holds ${length} messages.` : ` Try ${hints.join(", or ")}.`;
   }
 
   date(id: number): string {

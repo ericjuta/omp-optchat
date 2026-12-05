@@ -140,7 +140,12 @@ describe("Memory.search", () => {
     const memory = memoryOver(store);
     expect(memory.search("note", { before: 999 }).hits.map((hit) => hit.id)).toEqual([1, 0]);
     expect(memory.search("note", { before: 1 }).hits.map((hit) => hit.id)).toEqual([0]);
-    expect(memory.search("note", { before: 0 })).toEqual({ hits: [], next: null });
+    // A bound that hides every hit names the unbounded count, so a caller learns its own filter did it.
+    expect(memory.search("note", { before: 0 })).toEqual({
+      hits: [],
+      next: null,
+      termCountsUnfiltered: [{ term: "note", messages: 2 }],
+    });
   });
 
   test("hits carry the stored ISO date", async () => {
@@ -318,6 +323,21 @@ describe("Memory.zoom depth", () => {
     for (const depth of [0, 5, 1.5]) expect(() => memory.zoom(0, 8, 0, depth), `depth ${depth}`).toThrow(RangeError);
   });
 
+  test("an invalid address names an address that works", async () => {
+    const store = await openStore();
+    seedTree(store, 8);
+    const memory = memoryOver(store);
+    // An odd id is not a line start: point at the aligned line and at the single message.
+    expect(() => memory.zoom(3, 2)).toThrow("No line 3+2. Try zoom(2, 2) for the aligned line, or zoom(3, 1) for one message.");
+    // Past the end: the last line of that length.
+    expect(() => memory.zoom(20, 2)).toThrow(/Try zoom\(6, 2\)/);
+    // Longer than the whole chat, and a non-power-of-two.
+    expect(() => memory.zoom(16, 16)).toThrow("This chat holds 8 messages, fewer than 16; zoom(id, 1) opens one message.");
+    expect(() => memory.zoom(0, 3)).toThrow("No line 0+3. n must be a power of two.");
+    // A message id past the end points at the newest message.
+    expect(() => memory.zoom(99, 1)).toThrow("Try zoom(7, 1) for the newest message.");
+  });
+
   test("an unbuilt descendant throws the missing-line error", async () => {
     const store = await openStore();
     // The store will not save a parent without its children, so the nodes above an unbuilt one stay unbuilt too.
@@ -370,6 +390,31 @@ describe("Memory.search zero-hit word counts", () => {
       { term: "staging", messages: 2 },
       { term: "vault", messages: 0 },
     ]);
+  });
+
+  test("a filter that hid every hit names the unbounded count of each masked word", async () => {
+    const store = await openStore();
+    store.append("user", "deploy the staging box");
+    store.append("talk", "staging port is 8443");
+    store.append("tool", 'bash {"command":"ls"}');
+    const memory = memoryOver(store);
+    // No message holds both words, and the only tool message holds neither: the tool filter hides both.
+    expect(memory.search("staging port", { kind: "tool" })).toEqual({
+      hits: [],
+      next: null,
+      termCounts: [
+        { term: "staging", messages: 0 },
+        { term: "port", messages: 0 },
+      ],
+      termCountsUnfiltered: [
+        { term: "staging", messages: 2 },
+        { term: "port", messages: 1 },
+      ],
+    });
+    // A word absent everywhere is not reported as hidden.
+    expect(memory.search("absent port", { kind: "tool" }).termCountsUnfiltered).toEqual([{ term: "port", messages: 1 }]);
+    // Without a bound there is nothing hiding the hits, so no second count appears.
+    expect(memory.search("absent port").termCountsUnfiltered).toBeUndefined();
   });
 
   test("words are counted once each, and a query with hits or a single distinct word carries no counts", async () => {
