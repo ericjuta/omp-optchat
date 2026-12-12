@@ -32,16 +32,16 @@ When history still fits the model's context, OptChat costs more than plain OMP f
 - OMP **18.10.3 or newer**, Bun, and Linux. CI checks every push and runs a weekly check against the latest published OMP SDK.
 - An authenticated model for the main chat and an authenticated compressor model. Compression uses OMP's `@smol` role by default. Choose a competent, inexpensive model explicitly if that role is unsuitable.
 
-Install the current release, **0.17.1**:
+Install the current release, **0.18.0**:
 
 ```sh
-omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.17.1'
+omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.18.0'
 PI_OPENAI_STATEFUL=0 omp
 ```
 
 Restart existing OMP sessions after an upgrade. They retain the previously loaded plugin.
 
-Local 0.17.1 verification passed typecheck, 2,662 unit tests, 57 host tests, and a real-OMP smoke with a synthetic model, against the pinned SDK (OMP 18.10.3). The lease code is unchanged since 0.16.7, when strict lease verification passed 32 checks and the deep model suite passed 18, including all five three-session guarantees. Release CI also checks the latest SDK (OMP 19.4.5) and the Linux and macOS leases.
+Release checks cover the pinned SDK (OMP 18.10.3) and the latest published SDK. CI runs typecheck, unit tests, host tests and a synthetic real-OMP smoke on Linux. Separate jobs check the store lease on Linux and macOS.
 
 These are software checks, not proof of live-model answer accuracy.
 
@@ -62,6 +62,12 @@ PI_OPENAI_STATEFUL=0 omp
 Installing or linking the enabled plugin activates OptChat automatically in new main-agent sessions. This default applies to fresh installations and upgrades. There is no first-install marker. `--optchat` remains an optional explicit enable flag.
 
 Use `omp --no-optchat` for an ordinary session without OptChat memory tools, logging, compression, or context changes. The `/optchat` command remains registered. The opt-out wins when both flags are present, in either order. Do not use `--optchat=false`: OMP's boolean CLI parser treats that as enabled.
+
+**For disposable commands, turn off both records.** `--no-session` disables OMP session files, not OptChat. If OMP reports no session file, OptChat warns before activation. `--optchat-disposable` is an alias for `--no-optchat`; it does not change the host settings. Either flag also keeps a subagent from receiving its parent's view and memory tools.
+
+```sh
+omp --no-session --optchat-disposable -p "Explain the command syntax"
+```
 
 Subagents never open or write the main chat. Run only one enabled session per chat directory. To select a different memory or compressor:
 
@@ -185,13 +191,19 @@ Aggregate admission is limited to 128 MiB, 256 daily files, and 100,000 records.
 - `/optchat export /path/to/history.html` creates a self-contained, navigable HTML history. Treat it as private.
 - `/optchat import /path/to/history.txt` imports plain text as a note. JSONL accepts stored kinds and strict metadata. All records and images undergo validation before append.
 - `/optchat new` starts a fresh, empty chat. This session's memory must be open, and the agent must be idle. The command asks first when the UI can.
-- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30): worktree and directory stores, the default `optchat` store itself, and the archives `/optchat new` made of it (`optchat.<stamp>`). Without `--delete` nothing is removed. With it, each one is deleted unless a live writer holds its lease or it is this session's own store.
+- `/optchat prune [--days N] [--delete]` lists stores and archives under the OMP agent directory whose newest write is older than N days (default 30): worktree and directory stores, the default `optchat` store itself, and the archives `/optchat new` made of it (`optchat.<stamp>`). Without `--delete` nothing is removed. With it, OptChat skips the current store and stores held by another writer.
 
 Imports explicitly downgrade tool-success/error claims to historical imported outcomes. Those claims cannot become host-observed completion. A live host `isError: false` proves only that the linked tool invocation returned without a host tool error. It does not prove process exit, passing tests, or project completion. Reopening new `toolOutcome` metadata requires version 0.16.0 or newer. Older stores without it remain readable.
 
 `/optchat new` moves the current store unchanged to a sibling archive named `<dir>.<UTC stamp>`. For example, it can create `chat.20261013T081500Z`, with a numeric suffix if that name is taken. An empty store then opens at the original path. Reopen the old chat with `--optchat-dir <archive>`. OMP's own `/new` deliberately keeps the same OptChat memory. Use `/optchat new` to reset it.
 
-`/optchat prune` reads directory entries only; it never opens a store. It sizes each store from the files in its `main/`, `tree/` and `images/` directories (one level deep, no further), treats a store whose writer lease socket answers as live, and deletes a store's whole directory tree, log and summaries included. That is a deliberate exception to the append-only rule, and it never runs without `--delete`.
+Run `/optchat prune` first and review the paths. **Deletion permanently removes the log, summaries, images and sidecars.** This is an explicit exception to the append-only rule. Back up anything you need. A later `--delete` scans again; it does not reuse the list as authorization.
+
+Both scans recognize only standard names and layouts, and the earliest log file must begin with a valid OptChat message 0. They count regular files one level inside `main/`, `tree/` and `images/` and the known sidecars. Unexpected entries, aliases, another mount inside the store, an empty or damaged log, or a failed check leave a store out of the results. A scan that lists nothing does not prove that no old data exists. An unsupported platform or a missing system call is reported as an error, not as an empty list.
+
+An archive's age is the later of its newest file write and the UTC stamp in its name, so an archive made today from an old chat is not stale today.
+
+Listing does not open a log for recovery. On Linux it asks whether a writer holds the store without reserving the lease. macOS has no such query, so the listing takes the lease and releases it at once; a session that starts in that instant can find its store busy. Deletion holds the lease while it rechecks the directory identity, age and contents. It moves the directory to a private, unique name beside its original path, checks it again, moves each checked file into a private directory, compares it once more and only then removes it. Another session can recreate the original path without becoming a deletion target. If removal stops partway through, inspect the reported `.optchat-prune-*` directory before doing anything else. Do not use prune across Linux network namespaces or against untrusted writers. The lease coordinates cooperating local processes, not arbitrary filesystem changes.
 
 ### Continuation checks
 
@@ -280,7 +292,7 @@ New tool-result records use optional strict `metadata.resultFor`, which points t
 
 Short records and child pairs that already fit are free nodes. Longer records use bounded UTF-8 pages. The compressor summarizes each page, then reduces those summaries in bounded groups to one leaf. It skips no source byte and adds no permanent ID. Page summaries are not persisted. After a restart, an unfinished long leaf is recomputed.
 
-Work uses dependency-ready queues, as the upstream specification requires. The tree is never scanned for work. A message's leaf is admitted while fewer than eight earlier leaves remain unbuilt. A merge becomes ready when both halves exist, in any order. At most eight compressor jobs run at once by default (`--optchat-jobs`).
+Each message needs a summary line (a *leaf*) before a new turn can start. A *merge* combines two existing lines. The compressor admits up to eight unfinished leaves. In the background it alternates between leaves and merges when both are available. While a turn waits, it can start up to eight leaves before the next waiting merge. It does not interrupt work already in progress. The default limit is eight concurrent jobs (`--optchat-jobs`).
 
 Each summary gets five shortening attempts with bounded feedback. OptChat keeps the shortest whole reply. If no attempt fits a 16 KB safety ceiling, the summary fails instead of being cut. A local failure, such as an invalid summary that exhausts these attempts, retries on the next appended message.
 
@@ -298,7 +310,7 @@ If the main model also refuses, or is the compressor itself, OptChat commits a d
 
 HTTP, network, and timeout failures pause new compressor calls in this session. The first pause lasts 0.8–1 second. The delay doubles on consecutive provider failures, with jitter and a two-minute ceiling on the local delay. An exposed `Retry-After` can extend the pause to at most ten minutes. OptChat reports the first pause once per outage, and `/optchat status` shows the current pause.
 
-Appends remain durable but cannot start new calls during the pause. Failed nodes stay queued. A timer starts recovery without another append. After the deadline and once older jobs finish, one call probes the provider. A successful probe resets the delay and restores the configured concurrency. Closing or resetting the chat cancels the timer.
+OptChat continues to save messages during a pause. Failed nodes stay queued. A timer starts recovery without another append. Once the pause ends and earlier jobs finish, one job can probe the provider. Successful calls raise the job limit in stages: one, two, four, then the configured limit, never above it. Another provider failure restarts the pause. Closing or resetting the chat cancels the timer.
 
 If a fresh turn needs missing summaries during the pause, OptChat refuses it promptly and saves the prompt unanswered. No main-model request is sent, and no long source text, truncated history, or placeholder is sent in place of a summary. If the view is already complete, the turn can use it even if an optional merge failed.
 
@@ -472,10 +484,10 @@ A compressor row has `type: "compressor"` and these fields:
 - The host-reported USD cost, or `null` if the host reports none.
 - The stop reason and bounded error text.
 
-The same file holds three other row types with no message or error text:
+The same file holds four other row types with no message or error text:
 
 - `host-compaction`: one row for each host compaction OptChat answered. Fields are `at`, `outcome`, a closed `reason` when cancelled, and `tokensBefore`. Outcomes are `marker`, `cut-moved`, `cut-in-turn`, or `cancelled`. The `cut` diagnostic records the decision branch, proposed drop counts, anchor kind and position, whether a durable recovery pointer exists, and the two byte totals when OptChat compared them. It never includes the pointer itself, any entry IDs, or summary text.
-- `request-refusal`: one row when OptChat aborts a context request. It records `at`, a fixed `reason` such as `turn-missing` or `settle-timeout`, the host message count, and open-turn and recovery flags. Abandoned waits, passive sessions, and compressor provider refusals do not produce this row. If there is no writable metric sink, `/optchat status` still shows the last refusal label for the current session.
+- `request-refusal`: one row when OptChat aborts a context request. It records `at`, a fixed `reason` such as `turn-missing` or `settle-timeout`, the host message count, and open-turn and recovery flags. For `summary-failed` and `settle-timeout`, `readiness` gives the queue state, number of missing leaves, number of queued merges and current job limit. It includes no message IDs. Abandoned waits, passive sessions, and compressor provider refusals do not produce this row. If there is no writable metric sink, `/optchat status` still shows the last refusal label for the current session.
 - `rules`: one row per triage. Fields include `at`, the judge's P(rule) for the message, the highest per-sentence P(rule), and the sentence count. It also records the `--optchat-rule-add` cutoff and whether any rule was written. It never stores message or rule text.
 - `judgment`: System One judge spend for one gate, written at most once per gate per minute and again at turn end, shutdown, and `/optchat status`. Fields are `at`, `gate` (`rules`, `prefetch`, `value-score`, or `recall`), `calls`, `failures`, summed `input` and `output` tokens, `reportedUsd`, `unknownCost`, and `ms`. It never stores a question, state, answer, or model text. A judgment answered wholly from the host's answer cache still counts as a call with zero tokens. `/optchat status` sums these rows into one `judge spend (this store)` line per gate.
 
@@ -536,6 +548,10 @@ These checks did not verify judge accuracy beyond those runs, prefetch on a live
 ### Turn settlement and compaction
 
 OMP caps extension context handlers at 30 seconds. OptChat cancels a turn if memory does not settle within 25 seconds, before the host could ignore a timed-out hook. The unanswered user message stays in the log, and compression continues. Send the request again after memory is ready. OptChat never substitutes raw old history or a partial summary.
+
+`/optchat status` shows whether summaries are ready, catching up, blocked by the provider, or stalled after a local failure. It lists missing leaves, the oldest missing message number, queued merges and the current job limit. When the saved request and earlier messages are ready, OptChat can notify you to resend. It never retries your main request for you. A session switch, shutdown or a new turn clears this reminder.
+
+A long tool loop can still fill the model's context. In the main session and attached children, OptChat warns when OMP estimates at least 80%, 90% or 95% usage. It warns once at the highest band reached and rearms below 70%. The main status shows the last estimate, remaining capacity, historical view bytes, current-turn text bytes, system text bytes and any prior host estimate for system and tool overhead. Text counts exclude images and tool arguments. The numbers can overlap. Do not add bytes to tokens. The estimate is not a measurement of the next request. OptChat does not change models, force compaction or drop messages because of a warning.
 
 The extension preserves OMP's system instructions, tool policy, display, and in-turn reasoning. It does not replace the harness, change your delegation policy, or create its own subagent system. Activation does not change host settings or replace the Sharpshooter memory backend.
 
@@ -626,7 +642,7 @@ bun run smoke
 CI splits verification into two jobs:
 
 - `verify-lease` on Linux runs everything with `bun run verify:lease --strict`: the model and real-process phase.
-- `verify-lease-macos` runs the real-process phase with `--real-only --strict`. It also runs `tests/store.test.ts`, `tests/store-directory.test.ts`, `tests/crash.test.ts`, and `tests/new-chat.test.ts`.
+- `verify-lease-macos` runs the real-process phase with `--real-only --strict`. It also runs `tests/store.test.ts`, `tests/store-directory.test.ts`, `tests/crash.test.ts`, and `tests/new-chat.test.ts`. The macOS job also exercises prune against a competing writer.
 
 macOS exercises the `flock` path of `acquireLease` and `F_GETPATH` descriptor paths, which Linux never runs. The model is platform-independent and stays on Linux. On macOS, the harness lists descriptors through `/dev/fd` and the store's own `fdPath`. Lease-breaking variants target the flock code under the same ids and probes: `lease-name-per-process`, `failed-open-keeps-lease`, `gc-before-lease`, and `close-keeps-lease`.
 

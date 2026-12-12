@@ -108,6 +108,12 @@ The host binary is `/home/ericjuta/.bun/bin/omp` (OMP 18.9.1).
 | `memory.backend` is `off`, `local`, `hindsight`, `mnemopi` or `sharpshooter`; this host uses `sharpshooter`. omp-optchat does not replace it. | HOST/memory-backend/settings.ts:13-16; CFG:86-87; OPTCHAT/README.md:95 | Overlap with the rules ledger (map "Not yet specified"). |
 | Judged TTSR rules: a rule file with `question:` frontmatter is checked after each completed output with one Jev `noul` request carrying every candidate question, over state `{output, content}` trimmed to 32,000 Jev tokens; P >= 0.7 injects the rule as an aside; usage purpose `ttsr`; failures deliver nothing. | omp://ttsr-injection-lifecycle.md:288-305; omp://rulebook-matching-pipeline.md:37-91 | Evidence that many questions ride one Jev request; overlap with the rules ledger. |
 
+### Reliability integration (0.18.0)
+
+The pinned OMP 18.10.3 host allocates a persistent session path before the first durable write. `sessionManager.getSessionFile()` returns `undefined` for in-memory sessions (`pi-coding-agent/src/session/session-manager.ts`). Use that signal for a warning, not as consent to change memory defaults. `--optchat-disposable` bypasses main activation the same way as `--no-optchat`.
+
+`ExtensionContext.getContextUsage()` exposes host estimates, not the encoded next request (`pi-coding-agent/src/session/session-stats.ts`). `src/pressure.ts` keeps byte counts separate from host token estimates. It does not invoke compaction. Only a child with a live parent attachment samples the parent's frozen view. The earlier audit below is historical.
+
 ## 2. omp-optchat v0.5.0
 
 omp-optchat is an OMP extension plugin (`omp.extensions: ["./src/index.ts"]`, OMP >= 18.9.0) that already implements the kit's old milestones 0 to 3. At HEAD (bc633ac) it has no judge or Jev code: a case-insensitive search for `judge|jev` finds only deterministic scoring in the evidence runner (OPTCHAT/scripts/evidence-recall.ts:917, OPTCHAT/scripts/evidence/scoring.ts). The working tree is not at HEAD; see the in-flight note in this section.

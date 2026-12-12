@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.18.0 — 2026-12-12
+
+- **Review stale stores before deleting them.** `/optchat prune` still lists by default. `--delete` now requires a recognized store whose log begins with a valid OptChat message, and the actual writer lease. OptChat checks identity, age and contents again before removing files, and refuses a store that contains another mount. It skips the current store, live writers and uncertain candidates. An archive made today from an old chat no longer counts as stale. A writer that opened a directory before it moved must verify its identity after acquiring the lease. No migration is required. A store 0.17.1 listed can be absent now; that means it failed a check, not that it was removed.
+- **Prioritize the next turn.** While a turn waits, the compressor favors missing message summaries over background merges. It still gives merges time to run. After a provider outage, successful calls raise concurrency in stages instead of reopening the entire queue at once.
+- **See when to resend.** `/optchat status` shows missing summaries, queued merges and the job limit. A settlement refusal records queue counts. OptChat can notify you when the saved message and earlier history are ready. It does not resend the request or extend the 25-second deadline.
+- **Watch context pressure.** Main sessions and attached children warn when OMP estimates 80%, 90% or 95% usage. A subagent has no UI, so its warning appears in the parent session. These warnings do not predict the exact next request, switch models or force compaction.
+- **Run a disposable command** with `omp --no-session --optchat-disposable -p "..."`. `--no-session` alone does not disable OptChat. OptChat warns when OMP has no session file and memory is enabled.
+- `--no-optchat` and `--optchat-disposable` now also apply to a subagent: it gets no parent view or memory tools.
+- A request the host had already cancelled is no longer recorded as a refusal when a summary fails at the same moment.
+
+The 128,000-byte view, 512-byte summary target and default-on gates, including Clairic extraction, remain unchanged. The density-based merge experiment is offline only. No live latency, cost or quality gain is claimed.
+
 ## 0.17.1 — 2026-12-06
 - `/optchat prune` now lists and reclaims the default store. `optchat` is the store itself, not a folder of stores, so the old scan skipped it and the `optchat.<stamp>` archives `/optchat new` leaves beside it; both are listed now, and the current-session and live-writer exclusions still apply. `pruneStores` and `findStores` take the OMP agent directory instead of the three roots.
 - `/optchat prune` sizes a store from its `main/`, `tree/` and `images/` files. It counted only loose files and `images/`, so logs and summaries were missing: 90 stores measured 103 MB against 461 MB on disk. The walk stops one level down.

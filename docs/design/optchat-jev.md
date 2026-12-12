@@ -79,7 +79,7 @@ Recomputing the view from scratch each turn; putting whole messages in the view;
 | Merge rule | adjacent pair with the largest `(T - start) / 2^(l+2)` | adjacent pair whose last message is oldest, `(T - last) / 2^l`; pinned by a named test | `src/memory.ts:347-372`; `tests/memory.test.ts:1287` |
 | View budget | fixed 128,000 bytes | sawtooth: merges from 128,000 down to 64,000 | `tests/memory.test.ts:1407` |
 | Compactor retry | every `RETRY` seconds | on the next appended message; no timers | `src/memory.ts:147-148` |
-| Compactor order | strict: every earlier line is a summary first | dependency order: a node waits for its own sources (audit row, research §2) | research §2, row "Compactor" |
+| Compactor order | strict: every earlier line is a summary first | dependency order; alternate leaves and merges in the background, prefer up to eight waiting leaves per merge while a turn waits | `src/memory.ts` (`dequeue`, `settle`) |
 | Ids in compactor input | never | task lines name message ids; the output must omit the id heads | `src/memory.ts:631-632`; `src/prompts.ts:18-19` |
 | Compactor context | not specified | separate 16,000-32,000-byte sawtooth view of built lines | research §2, row "Compactor context" |
 | Cache marks | 50k / 80k / 100k characters | provider-specific; official Anthropic image-capable routes use four-line blocks | `src/cache.ts:17-19,52-123,213-323` |
