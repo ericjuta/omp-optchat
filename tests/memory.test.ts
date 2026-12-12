@@ -235,6 +235,51 @@ test("admission stops eight unbuilt leaves ahead, however many jobs are free", a
   expect(memory.status().pending).toBe(8);
 });
 
+test.each([1, 2])("mixed backlog replay with %i jobs: settle favors leaves from its first pump but bounds merge delay", async (jobs) => {
+  const store = await openStore();
+  // Three merges are already eligible. The ten gaps exceed the eight-leaf admission window.
+  seedTree(store, 16, (l, i) => l === 0 && i >= 10 ? summary(`s${i}`) : undefined);
+  const model = new Model();
+  const committed: number[] = [];
+  const memory = memoryFor(store, model, {
+    jobs, nodeBytes: 16,
+    onReady() {
+      const saved = store.viewSnapshot;
+      if (saved && "compactor" in saved) committed.push(saved.compactor.length);
+    },
+  });
+  expect(memory.readiness()).toEqual({ state: "catching-up", missingLeaves: 10, oldestMissing: 0, queuedMerges: 3, capacity: jobs });
+  const waiting = track(memory.settle()); // Before the constructor's microtask.
+  const order = Array.from({ length: 10 }, (_, i) => `[m${i}]`);
+  order.splice(8, 0, "[s10]+[s11]");
+  for (const [index, marker] of order.entries()) {
+    await flush();
+    expect(waiting.done).toBe(false);
+    expect(committed).toEqual([]);
+    const call = model.calls[index]!;
+    expect(label(call)).toBe(marker);
+    call.resolve(index === 8 ? summary("p10-11") : leafReply(`s${memory.readiness().oldestMissing}`));
+  }
+  await flush();
+  expect(waiting).toEqual({ done: true, value: true });
+  expect(committed).toEqual([16]);
+  expect(memory.readiness()).toEqual({ state: "ready", missingLeaves: 0, queuedMerges: 7 - jobs, capacity: jobs });
+  expect(model.open()).toHaveLength(jobs);
+
+  // All remaining parents, including the root, finish without another turn or notification.
+  for (let i = 1; i < 15; i++) {
+    model.open()[0]!.resolve(summary(`p${i}`));
+    await flush();
+  }
+  expect(store.nodes.has(nodeKey(4, 0))).toBe(true);
+  expect(model.calls).toHaveLength(25);
+  expect(memory.readiness().queuedMerges).toBe(0);
+  expect(committed).toEqual([16]);
+  memory.append("user", "short");
+  expect(await memory.settle()).toBe(true);
+  expect(committed).toEqual([16, 17]);
+});
+
 test("a leaf's importance hint is added to its compaction instruction, and the hint sees only that leaf", async () => {
   const store = await openStore();
   const model = new Model();
@@ -1054,6 +1099,7 @@ test("a failed branch stalls only its own subtree; independent branches keep bui
   expect(store.nodes.has(nodeKey(1, 0))).toBe(false);
   expect(store.nodes.has(nodeKey(2, 0))).toBe(false);
   expect(store.nodes.get(nodeKey(0, 1))?.text).toBe(leafLine("s1"));
+  expect(memory.readiness()).toEqual({ state: "local-failure", missingLeaves: 1, oldestMissing: 0, queuedMerges: 0, capacity: 8 });
   expect(store.nodes.get(nodeKey(0, 2))?.text).toBe(leafLine("s2"));
   expect(store.nodes.get(nodeKey(0, 3))?.text).toBe(leafLine("s3"));
   expect(store.nodes.get(nodeKey(1, 1))?.text).toBe(summary("p2-3"));
@@ -1314,9 +1360,70 @@ test("three provider failures pause appends and wake one probe, then restore the
   expect(store.nodes.size).toBe(0);
 
   model.take("[m0]").resolve(leafReply("s0"));
-  await until(() => model.open().length === 3, "probe restores three slots");
-  expect(model.labels()).toEqual(["[m1]", "[m2]", "[m3]"]);
+  await flush();
+  expect(model.labels()).toEqual(["[m1]", "[m2]"]);
+  model.take("[m1]").resolve(leafReply("s1"));
+  await flush();
+  expect(model.open()).toHaveLength(2);
+  model.take("[m2]").resolve(leafReply("s2"));
+  await flush();
+  expect(model.open()).toHaveLength(3);
+  expect(memory.readiness().capacity).toBe(3);
   expect(reports).toHaveLength(1);
+});
+
+test("provider recovery replay: another failure resets the ramp and stale replies earn no capacity", async () => {
+  const store = await openStore();
+  const model = new Model();
+  const clock = new BackoffClock();
+  let ready = 0;
+  const memory = memoryFor(store, model, {
+    nodeBytes: 16, jobs: 8, backoffClock: clock, backoffRandom: () => 1,
+    report: () => {}, onReady: () => { ready++; },
+  });
+  const check = async (capacity: number, active = capacity) => {
+    await flush();
+    expect(memory.readiness().capacity).toBe(capacity);
+    expect(model.open()).toHaveLength(active);
+    expect(memory.status().pending).toBe(active);
+    expect(ready).toBe(0);
+  };
+  memory.append("user", "[m0] long source message");
+  await check(8, 1);
+  model.take("[m0]").reject(new CompressorProviderError("offline", 503));
+  await check(0);
+  for (let i = 1; i < 16; i++) memory.append("user", `[m${i}] long source message`);
+  expect(await memory.settle()).toBe(false);
+  expect(memory.readiness()).toEqual({ state: "provider-unavailable", missingLeaves: 16, oldestMissing: 0, queuedMerges: 0, capacity: 0 });
+  clock.advance(1_000);
+  await check(1);
+  model.take("[m0]").resolve(leafReply("s0"));
+  await check(2);
+  model.take("[m1]").resolve(leafReply("s1"));
+  await check(2);
+  model.take("[m2]").reject(new CompressorProviderError("limited", 429, 5_000));
+  await check(0, 1);
+  expect(clock.delays).toEqual([5_000]);
+  clock.advance(5_000);
+  await check(1); // The last old request is still in flight. It is not a probe.
+  model.take("[m3]").resolve(leafReply("s3"));
+  await check(1);
+  expect(memory.readiness().oldestMissing).toBe(2);
+  const waiting = track(memory.settle());
+  // One probe, two new successes, one late reply from the two-slot stage, then four fresh successes.
+  for (const limit of [2, 2, 4, 4, 4, 4, 4, 8]) {
+    model.open()[0]!.resolve(leafReply("ok"));
+    await check(limit);
+  }
+  for (let round = 0; round < 16 && model.open().length > 0; round++) {
+    for (const call of model.open()) call.resolve(call.request.meta.node === "leaf" ? leafReply("ok") : summary("ok"));
+    await flush();
+  }
+  expect(waiting).toEqual({ done: true, value: true });
+  expect(ready).toBe(1);
+  expect(store.nodes.has(nodeKey(4, 0))).toBe(true);
+  expect(memory.readiness()).toEqual({ state: "ready", missingLeaves: 0, queuedMerges: 0, capacity: 8 });
+  expect(clock.delays).toEqual([]);
 });
 
 test("old in-flight pages neither reset the pause nor start a new compressor call", async () => {
@@ -1368,6 +1475,7 @@ test("a failed optional merge does not make a fully built view unsettled", async
   expect(await memory.settle()).toBe(true);
   expect(memory.render()).toBe(before);
   expect(clock.delays).toEqual([1_000]);
+  expect(memory.readiness()).toEqual({ state: "ready", missingLeaves: 0, queuedMerges: 1, capacity: 0 });
 });
 
 test("retry delays grow to the local ceiling, then start over after success", async () => {

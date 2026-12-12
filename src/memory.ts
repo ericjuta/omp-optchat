@@ -61,6 +61,8 @@ export interface MemoryOptions {
   jobs?: number;
   tries?: number;
   report?: (message: string) => void;
+  /** Called after the last missing leaf is committed, not on opening an already complete view. */
+  onReady?: () => void;
   /**
    * Optional importance hint for a level-0 leaf whose text is too long to keep verbatim. Its one sentence is
    * added to that leaf's compaction instruction. It is bounded and fail-open, and it never changes scheduling.
@@ -72,6 +74,18 @@ export interface MemoryOptions {
   backoffClock?: BackoffClock;
   /** A sample in [0, 1] for jitter; defaults to Math.random. */
   backoffRandom?: () => number;
+}
+
+export interface MemoryReadiness {
+  state: "ready" | "catching-up" | "provider-unavailable" | "local-failure";
+  /** All unbuilt leaves, including those outside the admission window. */
+  missingLeaves: number;
+  /** Eligible parents waiting to start, excluding running jobs. */
+  queuedMerges: number;
+  /** Zero-based message id, absent when all leaves are built. */
+  oldestMissing?: number;
+  /** Current concurrency limit, not the number of free slots. Zero during a pause. */
+  capacity: number;
 }
 
 export interface ViewPart {
@@ -189,6 +203,16 @@ function failureDetail(error: unknown): string {
     return "unprintable error";
   }
 }
+
+/** Observers may throw, reject or call close(), which awaits in-flight jobs. */
+function observe(callback: () => void): void {
+  try {
+    void Promise.resolve(callback()).catch(() => {});
+  } catch {
+    // An observer cannot fail the job it observes.
+  }
+}
+
 /** Marks and joins a source-derived stand-in: an excerpt of the source, never a summary. */
 const EXTRACTIVE_MARK = "[unsummarized: compressor refused] ";
 const EXTRACTIVE_JOIN = " | ";
@@ -495,10 +519,10 @@ function positive(value: number | undefined, fallback: number, name: string): nu
  * durability; call close() before closing Store, even after a cancelled turn.
  *
  * Scheduling: a level-0 leaf is admitted while fewer than ADMISSION_WINDOW
- * admitted leaves are unbuilt. Higher nodes enter the ready queue when both
+ * admitted leaves are unbuilt. Higher nodes enter the merge queue when both
  * children are built, so out-of-order parents never wait on unrelated branches.
- * Provider failures pause new calls, then retry from the ready queue with one
- * probe at a time. Failures outside the provider still wait for an append.
+ * Provider failures pause new calls. One probe starts recovery, then successful
+ * requests raise the limit in stages. Local failures still wait for an append.
  */
 export class Memory {
   private readonly nodeBytes: number;
@@ -514,6 +538,7 @@ export class Memory {
   private readonly jobs: number;
   private readonly tries: number;
   private readonly report: (message: string) => void;
+  private readonly onReady: MemoryOptions["onReady"];
   private readonly hint: MemoryOptions["hint"];
   private readonly hintTimeoutMs: number;
   private readonly backoffClock: BackoffClock;
@@ -521,6 +546,8 @@ export class Memory {
   /** Present from the first provider failure until a successful probe. */
   private backoff?: { failures: number; until: number; probe?: AbortSignal };
   private cancelBackoffWake?: () => void;
+  private jobLimit: number;
+  private recoverySuccesses = 0;
   private view: ViewPart[] = [];
   private bytes = 0;
   private compacting = false;
@@ -528,6 +555,7 @@ export class Memory {
   private readonly busy = new Map<string, Job>();
   /** Non-provider failures awaiting the next append. */
   private readonly failed = new Map<string, ViewPart>();
+  private failedLeaves = 0;
   private readonly reported = new Set<string>();
   /** Nodes committed as source-derived stand-ins after a terminal compressor refusal, this process. */
   private extractiveNodes = 0;
@@ -536,13 +564,17 @@ export class Memory {
   private headRetries = 0;
   private lengthRetries = 0;
   private userRetries = 0;
-  private readonly ready: ViewPart[] = [];
-  private readyHead = 0;
+  private readonly leaves: ViewPart[] = [];
+  private readonly merges: ViewPart[] = [];
+  private mergeHead = 0;
+  private leafBurst = 0;
   private readonly queued = new Set<string>();
   /** Level-0 indexes below `frontier` are built or admitted. */
   private frontier = 0;
   /** Admitted level-0 nodes not yet built, failed ones included. */
   private unbuilt = 0;
+  /** Includes saved leaves beyond the first gap, even on restart. */
+  private builtLeaves = 0;
   private first = 0;
   private readonly waiters = new Set<(settled: boolean) => void>();
   private pumpQueued = false;
@@ -566,8 +598,10 @@ export class Memory {
     this.summaryLimit = Math.max(this.nodeBytes, this.pageBytes);
     this.reduceBytes = 2 * this.summaryLimit + 1;
     this.jobs = positive(options.jobs, 8, "jobs");
+    this.jobLimit = this.jobs;
     this.tries = positive(options.tries, 5, "tries");
     this.report = options.report ?? ((message) => console.error(message));
+    this.onReady = options.onReady;
     this.hint = options.hint;
     this.hintTimeoutMs = positive(options.hintTimeoutMs, 2_000, "hintTimeoutMs");
     this.backoffClock = options.backoffClock ?? BACKOFF_CLOCK;
@@ -591,7 +625,11 @@ export class Memory {
       pending: saved?.compacting ?? true,
     };
     this.advanceFirst();
-    for (const node of store.nodes.values()) this.enqueueParent({ l: node.l, i: node.i });
+    this.frontier = this.first;
+    for (const node of store.nodes.values()) {
+      if (node.l === 0) this.builtLeaves++;
+      this.enqueueParent(node);
+    }
     this.commit(this.view, snapshot?.version === 1, saved !== undefined && saved.length === this.first);
     this.schedulePump();
   }
@@ -602,6 +640,7 @@ export class Memory {
     // A new message retries local failures. Provider failures already have a timer.
     for (const part of this.failed.values()) this.enqueue(part);
     this.failed.clear();
+    this.failedLeaves = 0;
     this.commit([...this.view, { l: 0, i: message.i }]);
     this.schedulePump();
     return message;
@@ -618,9 +657,6 @@ export class Memory {
    */
   settle(signal?: AbortSignal): Promise<boolean> {
     if (this.stopped || signal?.aborted) return Promise.resolve(false);
-    this.pump();
-    const settled = this.outcome();
-    if (settled !== undefined) return Promise.resolve(settled);
     const { promise, resolve } = Promise.withResolvers<boolean>();
     const finish = (value: boolean) => {
       this.waiters.delete(finish);
@@ -630,6 +666,8 @@ export class Memory {
     const abort = () => finish(false);
     this.waiters.add(finish);
     signal?.addEventListener("abort", abort, { once: true });
+    // Even the first synchronous dispatch must see the waiting turn.
+    this.pump();
     return promise;
   }
 
@@ -881,6 +919,20 @@ export class Memory {
     return this.closing;
   }
 
+  /** A snapshot of what a turn needs. Optional merges never block a complete view. */
+  readiness(): MemoryReadiness {
+    const missingLeaves = this.store.messages.length - this.builtLeaves;
+    const capacity = this.capacity();
+    const state = missingLeaves === 0 ? "ready"
+      : this.failedLeaves > 0 || this.stopped ? "local-failure"
+      : capacity === 0 ? "provider-unavailable" : "catching-up";
+    return {
+      state, missingLeaves, queuedMerges: this.merges.length - this.mergeHead,
+      ...(missingLeaves === 0 ? {} : { oldestMissing: this.first }),
+      capacity,
+    };
+  }
+
   status(): {
     messages: number;
     nodes: number;
@@ -1031,14 +1083,6 @@ export class Memory {
     for (const finish of this.waiters) finish(settled);
   }
 
-  /** Do not make a turn with unbuilt leaves wait for the backoff deadline. */
-  private outcome(): boolean | undefined {
-    if (this.first === this.store.messages.length) return true;
-    if (this.backoffRemaining() > 0) return false;
-    if (this.busy.size === 0 && this.readyHead === this.ready.length) return false;
-    return undefined;
-  }
-
   private context(end: number): string {
     const lines: string[] = [];
     // Coarsening can stall on an unfinished parent. Bound the actual context
@@ -1064,7 +1108,28 @@ export class Memory {
     const key = nodeKey(part.l, part.i);
     if (this.queued.has(key) || this.busy.has(key) || this.store.nodes.has(key)) return;
     this.queued.add(key);
-    this.ready.push(part);
+    if (part.l === 0) this.leaves.push(part);
+    else this.merges.push(part);
+  }
+
+  /** Alternate in the background. A waiting turn can pass a merge by at most one admission window. */
+  private dequeue(): ViewPart {
+    const hasMerge = this.mergeHead < this.merges.length;
+    const burst = this.waiters.size > 0 ? ADMISSION_WINDOW : 1;
+    if (this.leaves.length > 0 && (!hasMerge || this.leafBurst < burst)) {
+      if (hasMerge) this.leafBurst++;
+      return this.leaves.shift()!; // At most ADMISSION_WINDOW entries.
+    }
+    this.leafBurst = 0;
+    const part = this.merges[this.mergeHead++]!;
+    if (this.mergeHead === this.merges.length) {
+      this.merges.length = 0;
+      this.mergeHead = 0;
+    } else if (this.mergeHead >= 1024 && this.mergeHead * 2 >= this.merges.length) {
+      this.merges.splice(0, this.mergeHead);
+      this.mergeHead = 0;
+    }
+    return part;
   }
 
   /** Once both children of `part` exist, their parent becomes ready. */
@@ -1094,6 +1159,10 @@ export class Memory {
     });
   }
 
+  private capacity(remaining = this.backoffRemaining()): number {
+    return this.stopped || remaining > 0 ? 0 : this.jobLimit;
+  }
+
   private pump(): void {
     if (this.stopped) return;
     this.admit();
@@ -1107,23 +1176,17 @@ export class Memory {
       this.clearBackoffWake();
     }
     // Drain older in-flight jobs before the probe, even if the deadline has passed.
-    const cap = remaining > 0 ? 0 : this.backoff ? 1 : this.jobs;
-    while (this.busy.size < cap && this.readyHead < this.ready.length) {
-      const part = this.ready[this.readyHead++]!;
+    const cap = this.capacity(remaining);
+    while (this.busy.size < cap && this.queued.size > 0) {
+      const part = this.dequeue();
       const key = nodeKey(part.l, part.i);
       this.queued.delete(key);
       if (!this.store.nodes.has(key) && !this.busy.has(key)) this.start(part, key);
     }
-    if (this.readyHead === this.ready.length) {
-      this.ready.length = 0;
-      this.readyHead = 0;
-    } else if (this.readyHead >= 1024 && this.readyHead * 2 >= this.ready.length) {
-      this.ready.splice(0, this.readyHead);
-      this.readyHead = 0;
-    }
     if (this.waiters.size > 0) {
-      const settled = this.outcome();
-      if (settled !== undefined) this.wake(settled);
+      // Let independent leaves finish after a local failure, but never wait on optional merges alone.
+      if (this.first === this.store.messages.length) this.wake(true);
+      else if (remaining > 0 || this.failedLeaves === this.unbuilt) this.wake(false);
     }
   }
 
@@ -1159,6 +1222,7 @@ export class Memory {
     }
     const key = nodeKey(part.l, part.i);
     this.failed.set(key, part);
+    if (part.l === 0) this.failedLeaves++;
     if (this.reported.has(key)) return;
     this.reported.add(key);
     const width = 2 ** part.l;
@@ -1166,12 +1230,7 @@ export class Memory {
   }
 
   private notify(message: string): void {
-    try {
-      // Detached: a reporter may call close(), which awaits in-flight jobs.
-      void Promise.resolve(this.report(message)).catch(() => {});
-    } catch {
-      // Diagnostics must not break compaction or escape as unhandled work.
-    }
+    observe(() => this.report(message));
   }
 
   private backoffRemaining(): number {
@@ -1196,6 +1255,8 @@ export class Memory {
     const until = Math.max(previous?.until ?? 0, this.backoffClock.now() + delay);
     if (until !== previous?.until) this.clearBackoffWake();
     this.backoff = { failures, until };
+    this.jobLimit = 1;
+    this.recoverySuccesses = 0;
     if (!previous) {
       this.notify(`OptChat compaction paused for at least ${delay / 1_000} s: ${failureDetail(error)}`);
     }
@@ -1205,6 +1266,7 @@ export class Memory {
     // A page or validation retry from an older job must not send during the
     // pause, or take the probe slot after the deadline. Retry the whole node.
     if (this.backoff && this.backoff.probe !== signal) throw RETRY_AFTER_BACKOFF;
+    const sentAtLimit = this.jobLimit;
     this.compressorCalls++;
     let reply: string;
     try {
@@ -1215,10 +1277,13 @@ export class Memory {
       this.pauseCompressor(error);
       throw RETRY_AFTER_BACKOFF;
     }
-    // A pre-pause request that finishes late is not a probe. A successful probe
-    // can reopen the queue even if its node still has pages or retries to run.
-    if (!this.stopped && !signal.aborted && this.backoff?.probe === signal) {
-      this.backoff = undefined;
+    // Old calls drain before a probe. A reply from a smaller window also cannot
+    // count toward the next step. Only actual provider calls earn capacity.
+    if (this.stopped || signal.aborted || (this.backoff && this.backoff.probe !== signal)) return reply;
+    this.backoff = undefined;
+    if (sentAtLimit === this.jobLimit && this.jobLimit < this.jobs && ++this.recoverySuccesses >= this.jobLimit) {
+      this.jobLimit = this.jobLimit >= 4 ? this.jobs : Math.min(this.jobs, this.jobLimit * 2);
+      this.recoverySuccesses = 0;
       this.schedulePump();
     }
     return reply;
@@ -1260,10 +1325,16 @@ export class Memory {
       this.reportExtractive(part);
     }
     this.reported.delete(nodeKey(part.l, part.i));
-    if (part.l === 0) this.unbuilt--;
-    this.advanceFirst();
+    if (part.l === 0) {
+      this.unbuilt--;
+      this.builtLeaves++;
+      if (part.i === this.first) this.advanceFirst();
+    }
     this.enqueueParent(part);
     this.commit(this.view, false, false, true);
+    if (part.l === 0 && this.first === this.store.messages.length && !this.stopped && this.onReady) {
+      observe(this.onReady);
+    }
   }
 
   /**
