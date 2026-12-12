@@ -57,6 +57,11 @@ export interface ChildView extends MemoryReader {
 	readonly evidencePack?: (question: string, signal: AbortSignal | undefined) => Promise<string>;
 	/** Opt out of automatic task evidence without removing `chat_evidence`; default on when supplied. */
 	readonly evidencePackEnabled?: boolean;
+	/**
+	 * Shows one fixed-label diagnostic in the parent's UI. A task child has no UI of its own, so its
+	 * notifications go nowhere. Never pass message, tool or prompt text.
+	 */
+	readonly warn?: (message: string) => void;
 }
 
 /** A parent's published view, bound to the session that owns it. */
@@ -127,10 +132,19 @@ function guarded(view: ChildView, token: { live: boolean }): ChildView {
 	};
 	const evidence = view.evidence;
 	const evidencePack = view.evidencePack;
+	const warn = view.warn;
 	return {
 		render: view.render,
 		upperBound: view.upperBound,
 		evidencePackEnabled: view.evidencePackEnabled !== false,
+		...(warn === undefined
+			? {}
+			: {
+					warn: (message: string) => {
+						check();
+						warn(message);
+					},
+				}),
 		zoom: (id, n, offset, depth) => {
 			check();
 			return view.zoom(id, n, offset, depth);
@@ -387,11 +401,13 @@ function childEvidenceMessage(text: string): string | undefined {
  * A context hook rechecks the live admission on every provider request and drops persisted packs
  * from previous turns, revoked/switching sessions, or earlier extension instances. A fresh serializable
  * id survives host cloning; it never grants admission without the current in-memory turn record.
+ * With `enabled` false (the session opted out of OptChat) only that stale-pack filter is installed.
  */
-export function attachChildView(pi: ExtensionAPI, ctx: ExtensionContext, guide: string): void {
+export function attachChildView(pi: ExtensionAPI, ctx: ExtensionContext, guide: string, enabled = true): void {
 	const evidenceContext = childEvidenceContext(pi);
 	evidenceContext.turn = undefined;
 	evidenceContext.observe = undefined;
+	if (!enabled) return;
 	const manager = ctx.sessionManager.getArtifactManager();
 	if (!manager) return;
 	const source = adoptChildSource(manager);
@@ -418,7 +434,9 @@ export function attachChildView(pi: ExtensionAPI, ctx: ExtensionContext, guide: 
 		if (!attached(current)) return;
 		// Child history is not the parent's current turn. Report only what the host and snapshot supply.
 		const warning = pressure.observe(current, viewBytes);
-		if (warning) current.ui.notify(warning, "warning");
+		if (!warning) return;
+		if (current.hasUI) current.ui.notify(warning, "warning");
+		else view.warn?.(warning);
 	};
 	registerMemoryTools(pi, view, admit);
 	const evidence = view.evidence;

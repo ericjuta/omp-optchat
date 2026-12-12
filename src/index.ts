@@ -185,7 +185,8 @@ interface CompressorPolicy {
 }
 
 class Refusal extends Error {
-	constructor(readonly reason: RequestRefusalReason, message: string) {
+	/** `resend`: the refused batch held a user message, so a "ready to resend" notice has an addressee. */
+	constructor(readonly reason: RequestRefusalReason, message: string, readonly resend = false) {
 		super(message);
 	}
 }
@@ -1164,6 +1165,10 @@ class OptChat {
 			// Passages come only from messages the snapshot already holds.
 			...(this.config?.evidence ? { evidence: (question: string, signal: AbortSignal | undefined) => this.evidenceText(live, question, upperBound, signal) } : {}),
 			...(this.config?.childPack ? { evidencePack: (question: string, signal: AbortSignal | undefined) => this.evidenceText(live, question.slice(0, 1000), upperBound, signal, undefined, false) } : {}),
+			warn: (message) => {
+				live();
+				this.notify(message, "warning");
+			},
 		};
 	}
 
@@ -1616,12 +1621,13 @@ class OptChat {
 	}
 
 	/** The only supported way to stop a request from a context hook: abort the run, send nothing. */
-	private refuse(ctx: ExtensionContext, reason: RequestRefusalReason, notice: string, hostMessages: number): ContextEventResult {
+	private refuse(ctx: ExtensionContext, reason: RequestRefusalReason, notice: string, hostMessages: number, resend = false): ContextEventResult {
 		ctx.abort();
 		this.lastRequestRefusal = reason;
 		const blocked = reason === "summary-failed" || reason === "settle-timeout";
 		const queue = blocked ? this.memory?.readiness() : undefined;
-		if (blocked && this.memory) {
+		// A background report or host notice has nobody to resend it.
+		if (blocked && resend && this.memory) {
 			this.awaitingRecovery = this.memory;
 			this.checkRecovery(this.memory);
 		}
@@ -1752,13 +1758,14 @@ class OptChat {
 				? [{ role: "user", content: [{ type: "text", text: renderRules(rules) }], timestamp: turn.timestamp }]
 				: [];
 			const tail = messages.slice(start);
-			const warning = this.pressure.observe(ctx, turn.viewBytes, tail);
+			// openTurn awaits prefetch. A session switch meanwhile reset the sample: a stale turn must not restore it.
+			const warning = this.turn === turn ? this.pressure.observe(ctx, turn.viewBytes, tail) : undefined;
 			if (warning) this.notify(warning, "warning");
 			return { messages: [view, ...extra, ...turn.extra, ...tail] };
 		} catch (error) {
 			const reason = error instanceof Refusal ? error.message : `OptChat refused the request: ${errorText(error)}`;
 			if (!(error instanceof Refusal) && this.state.kind === "ready") this.fail(reason);
-			return this.refuse(ctx, error instanceof Refusal ? error.reason : "unexpected-error", reason, messages.length);
+			return this.refuse(ctx, error instanceof Refusal ? error.reason : "unexpected-error", reason, messages.length, error instanceof Refusal && error.resend);
 		}
 	}
 
@@ -1884,8 +1891,10 @@ class OptChat {
 		if (!settled) {
 			// Durable and unanswered: the next turn's snapshot holds it.
 			this.logNew(tail);
-			if (job.abandoned) return undefined;
+			// The idle poll runs every IDLE_POLL_MS. A summary failure can end the wait before the poll sees a cancelled run.
+			if (job.abandoned || ctx.isIdle()) return undefined;
 			if (this.state.kind !== "ready") throw new Refusal("memory-closed", "OptChat refused the request: memory is closed.");
+			const resend = tail.some((message) => message.role === "user");
 			// A failed summary ends this wait without waiting for the next compressor attempt.
 			if (!job.controller.signal.aborted) {
 				throw new Refusal(
@@ -1894,6 +1903,7 @@ class OptChat {
 						(memory.readiness().state === "provider-unavailable"
 							? "The compressor provider is unavailable. Check /optchat status before resending."
 							: "Check /optchat status for a local failure before resending."),
+					resend,
 				);
 			}
 			throw new Refusal(
@@ -1901,6 +1911,7 @@ class OptChat {
 				`OptChat: the memory summaries were not ready after ${Math.round(this.settleTimeoutMs / 1000)} s, so nothing was sent. ` +
 					"Your message is saved in the chat log, unanswered. Compression continues in the background. " +
 					"Check /optchat status before resending.",
+				resend,
 			);
 		}
 		const first = tail[0];
@@ -2792,7 +2803,14 @@ export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) 
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (ctx.agent.kind !== "main") {
-				attachChildView(pi, ctx, SYSTEM_BLOCK);
+				// The opt-out covers a child too: no parent view, tools or pressure sampling. A malformed flag attaches nothing.
+				let enabled = false;
+				try {
+					enabled = readEnabled(pi);
+				} catch {
+					// The main session reports the malformed flag.
+				}
+				attachChildView(pi, ctx, SYSTEM_BLOCK, enabled);
 				return;
 			}
 			if (chat) return;

@@ -365,6 +365,19 @@ describe("host compaction rows", () => {
   });
 });
 
+/**
+ * Waits for the loopback compressor's real HTTP round trips, which no fake clock can advance, then one
+ * macrotask so a recovery notice queued behind the append chain has run.
+ */
+async function summariesReady(host: FakeHost): Promise<void> {
+  const deadline = performance.now() + 3_000;
+  while (!(await statusOf(host)).includes("summaries: ready") && performance.now() < deadline) await Bun.sleep(10);
+  expect(await statusOf(host)).toContain("summaries: ready");
+  const turn = Promise.withResolvers<void>();
+  setImmediate(turn.resolve);
+  await turn.promise;
+}
+
 describe("request refusal rows", () => {
   for (const switchSession of [false, true]) {
     test(`settlement recovery waits for the saved request and respects session switch=${switchSession}`, async () => {
@@ -397,15 +410,46 @@ describe("request refusal rows", () => {
           await host.fire("message_end", { message: next });
           await host.fire("agent_end", { messages: [next] });
         }
-        const deadline = performance.now() + 3_000;
-        while (!(await statusOf(host)).includes("summaries: ready") && performance.now() < deadline) await Bun.sleep(10);
-        expect(await statusOf(host)).toContain("summaries: ready");
-        await new Promise<void>(resolve => setImmediate(resolve));
+        await summariesReady(host);
         expect(noticeCount()).toBe(switchSession ? 0 : 1);
         expect(readFileSync(metrics, "utf8")).not.toContain("another long message");
       } finally { first.resolve(true); second.resolve(true); }
     });
   }
+  test("a refused background report records the refusal but offers nobody a resend", async () => {
+    const gate = Promise.withResolvers<boolean>();
+    let calls = 0;
+    const { host, metrics } = await openChat({ settleTimeoutMs: 50, admit: () => (++calls === 1 ? gate.promise : true) });
+    try {
+      const transcript = await talk(host, [], "blocked source ".repeat(20));
+      await until(() => calls > 0, "blocked source");
+      const report = {
+        role: "custom", customType: "async-result", content: "background report ".repeat(20), display: true, timestamp: Date.now() + 60_000,
+      } as unknown as HostMessage;
+      expect(await host.context([...transcript, report])).toEqual({ messages: [] });
+      expect(rowsOfType(metrics, "request-refusal").map((row) => row.reason)).toEqual(["settle-timeout"]);
+      await host.fire("agent_end", { messages: [...transcript, report] });
+      gate.resolve(true);
+      await summariesReady(host);
+      expect(host.notices.some((notice) => notice.message.includes("You can resend"))).toBe(false);
+    } finally { gate.resolve(true); }
+  });
+  test("a summary failure after the host stopped the run is a cancellation, not a refusal", async () => {
+    const upstream = Response.json({ error: { message: "Forbidden" } }, { status: 403, headers: { "Retry-After": "180" } });
+    const { host, metrics } = await openChat({ replies: [upstream] });
+    const transcript = await talk(host, [], "Never pass through this long history. ".repeat(8));
+    await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+    // The host is idle: it cancelled the run before the 250 ms idle poll could see it.
+    host.ctx.isIdle = () => true;
+    const prompt = "a cancelled prompt";
+    expect(await host.context([...transcript, host.user(prompt)])).toEqual({ messages: [] });
+    expect(host.aborts).toBe(0);
+    expect(rowsOfType(metrics, "request-refusal")).toEqual([]);
+    expect(await statusOf(host)).not.toContain("last OptChat request refusal");
+    const directory = join(host.directory, "main");
+    const durable = () => readdirSync(directory).sort().flatMap((file) => rowsOf(join(directory, file)));
+    await until(() => durable().some((row) => row.text === prompt), "the cancelled prompt stays durable");
+  });
   test("an SDK HTTP failure preserves its status and Retry-After and refuses a turn without passing through history", async () => {
     // The SDK carries the hint beyond the first 200 diagnostic characters. No live provider or wall-clock sleep.
     const upstream = Response.json({ error: { message: "Forbidden. " + "detail ".repeat(50) } }, {
