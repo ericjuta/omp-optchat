@@ -9,6 +9,7 @@
 - **Run a disposable command** with `omp --no-session --optchat-disposable -p "..."`. `--no-session` alone does not disable OptChat. OptChat warns when OMP has no session file and memory is enabled.
 - `--no-optchat` and `--optchat-disposable` now also apply to a subagent: it gets no parent view or memory tools.
 - A request the host had already cancelled is no longer recorded as a refusal when a summary fails at the same moment.
+- The evidence runner's child experiment runs on OMP 19.5.1. That release removed `async.enabled`, so `task` returned before the child finished and the experiment saw no child calls. The runner now marks the host's own bundled `task` agent as blocking for the experiment. This is a harness change; the plugin itself needed none for 19.5.1.
 
 The 128,000-byte view, 512-byte summary target and default-on gates, including Clairic extraction, remain unchanged. The density-based merge experiment is offline only. No live latency, cost or quality gain is claimed.
 

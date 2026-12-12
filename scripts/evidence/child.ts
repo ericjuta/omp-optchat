@@ -1,4 +1,5 @@
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { UsageRecord } from "./artifact.ts";
 import { initialAdmission } from "./admission.ts";
@@ -231,6 +232,27 @@ export function parentPrompt(task: ChildTask): string {
  */
 export async function writeSyncTaskOverlay(file: string): Promise<void> {
 	await writeFile(file, "task:\n  structured: true\nasync:\n  enabled: false\n", { mode: 0o600 });
+}
+
+/**
+ * OMP 19.5 removed `async.enabled`: `task` now returns at once unless the agent type is `blocking`. This experiment
+ * reads the child's result from the task tool result, so the project overrides the bundled `task` agent with the same
+ * definition marked blocking. The host's own `agents unpack` supplies that definition for its version, so the child's
+ * prompt is unchanged. Older hosts read the flag too; the overlay already keeps them synchronous.
+ */
+export async function writeBlockingTaskAgent(launch: Pick<HostLaunch, "omp" | "cwd" | "env">, scratch: string): Promise<void> {
+	const unpacked = join(scratch, "bundled-agents");
+	const run = spawnSync(launch.omp, ["agents", "unpack", "--dir", unpacked, "--force"], {
+		cwd: launch.cwd, env: { ...launch.env }, timeout: 60_000, stdio: "ignore",
+	});
+	if (run.status !== 0) throw new Error(`omp agents unpack failed (${run.status ?? run.signal ?? run.error?.message})`);
+	const source = await readFile(join(unpacked, "task.md"), "utf8");
+	const end = source.startsWith("---\n") ? source.indexOf("\n---", 4) : -1;
+	if (end < 0) throw new Error("the bundled task agent has no frontmatter");
+	const blocking = /^blocking:\s*true$/m.test(source.slice(0, end)) ? source : `---\nblocking: true\n${source.slice(4)}`;
+	const directory = join(launch.cwd, ".omp", "agents");
+	await mkdir(directory, { recursive: true, mode: 0o700 });
+	await writeFile(join(directory, "task.md"), blocking, { mode: 0o600 });
 }
 
 /**
@@ -630,6 +652,7 @@ export async function runChildArm(input: ChildArmInput): Promise<ChildArmResult>
 	await mkdir(input.workRoot, { recursive: true, mode: 0o700 });
 	const overlayFile = join(input.workRoot, "child-overlay.yml");
 	await writeSyncTaskOverlay(overlayFile);
+	await writeBlockingTaskAgent(input.launch, input.workRoot);
 	const outcomes: ChildTaskOutcome[] = [];
 	for (const task of tasks) {
 		const refusal = input.admit(input.taskReserveUsd);
