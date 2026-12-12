@@ -465,8 +465,40 @@ const closedStoreHasNoSidecar: Probe = {
 	},
 };
 
+// A prune or archive can win the lease after a writer has opened its descriptor.
+// Keep the old inode reachable so the check cannot pass just because mkdir fails on a deleted inode.
+const delayedOpenRefusesDisplacedPath: Probe = {
+	id: "delayed-open-refuses-displaced-path",
+	claim: "a delayed opener refuses a moved root before recovery, even if fdPath sees its new name",
+	async run(box) {
+		const dir = join(box.base, "chat");
+		const moved = join(box.base, "moved");
+		const go = join(box.base, "go");
+		await mkdir(dir, { mode: 0o700 });
+		const opener = await box.start();
+		opener.send({ cmd: "delayed-open", dir, go });
+		if ((await opener.recv()).event !== "pinned") throw new FixtureError("opener never paused with the root descriptor");
+		renameSync(dir, moved);
+		const other = await box.start();
+		const replacement = await other.call({ cmd: "open", dir });
+		if (!replacement.ok) throw new FixtureError(`replacement did not open: ${describe(replacement)}`);
+		await writeFile(go, "");
+		const delayed = await opener.result();
+		const files = readdirSync(moved);
+		const writable = await other.call({ cmd: "append", text: "replacement" });
+		if (delayed.ok || files.length || !writable.ok) {
+			return { violated: true, detail: `delayed opener: ${describe(delayed)}, moved root: [${files}], replacement append: ${describe(writable)}` };
+		}
+		const again = await other.call({ cmd: "close" });
+		if (!again.ok) throw new FixtureError("replacement failed to close");
+		const reopened = await other.call({ cmd: "open", dir: moved });
+		return { violated: !reopened.ok, detail: `refused before recovery (${delayed.message}), moved root reopened: ${describe(reopened)}` };
+	},
+};
+
 const GUARANTEES: readonly Probe[] = [
 	raceOneWinner,
+	delayedOpenRefusesDisplacedPath,
 	rejectedOpenerChangesNothing,
 	sigkillFreesLease,
 	failedOpenReleasesLease,
@@ -532,6 +564,13 @@ interface Mutant extends Edit {
 }
 
 const MUTANTS: readonly Mutant[] = [
+	{
+		id: "delayed-open-skips-inode-check",
+		probe: delayedOpenRefusesDisplacedPath,
+		claim: "an opener that skips the post-lease identity check starts recovery on a displaced inode",
+		anchor: "      checkOpeningRoot(rootFd, requested, canonical);",
+		replacement: "",
+	},
 	{
 		id: "lease-name-per-process",
 		probe: raceOneWinner,

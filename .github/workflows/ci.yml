@@ -82,4 +82,4 @@ jobs:
       - name: Install pinned lockfile
         run: bun install --frozen-lockfile
       - run: bun run verify:lease --real-only --strict
-      - run: bun test tests/store.test.ts tests/store-directory.test.ts tests/crash.test.ts tests/new-chat.test.ts
+      - run: bun test tests/store.test.ts tests/store-directory.test.ts tests/crash.test.ts tests/new-chat.test.ts tests/prune.test.ts

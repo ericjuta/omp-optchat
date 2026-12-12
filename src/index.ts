@@ -2261,28 +2261,31 @@ class OptChat {
 	 * is older than N days (default 30), and with `--delete` removes each one no live writer holds and this session does
 	 * not own. Without `--delete` nothing is removed. A store's log and summaries go with it.
 	 */
-	private async pruneCommand(argument: string, ctx: ExtensionCommandContext): Promise<string> {
-		let days = 30;
+	private async pruneCommand(argument: string): Promise<string> {
+		let age: number | undefined;
 		let remove = false;
+		const usage = "usage: /optchat prune [--days N] [--delete]";
 		const words = argument.split(/\s+/).filter(Boolean);
 		for (let index = 0; index < words.length; index++) {
 			const word = words[index]!;
-			if (word === "--delete") {
+			if (word === "--delete" && !remove) {
 				remove = true;
 				continue;
 			}
-			if (word === "--days") {
+			if (word === "--days" && age === undefined) {
 				const value = words[++index];
-				if (value === undefined || !/^\d+$/.test(value) || Number(value) < 1) throw new Error("usage: /optchat prune [--days N] [--delete]");
-				days = Number(value);
+				if (value === undefined || !/^\d+$/.test(value)) throw new Error(usage);
+				age = Number(value);
+				if (!Number.isSafeInteger(age) || age < 1) throw new Error(usage);
 				continue;
 			}
-			throw new Error("usage: /optchat prune [--days N] [--delete]");
+			throw new Error(usage);
 		}
+		const days = age ?? 30;
 		const agentDirectory = this.pi.pi.getAgentDir();
 		const keep = this.store?.directory ?? this.config?.directory ?? "";
 		const results = await pruneStores(agentDirectory, { days, remove, keep });
-		if (results.length === 0) return `OptChat prune: no store or archive under ${agentDirectory} is older than ${days} days.`;
+		if (results.length === 0) return `OptChat prune: no verified candidates older than ${days} days under ${agentDirectory}. Unrecognized or inaccessible stores are skipped.`;
 		const total = results.reduce((sum, entry) => sum + entry.bytes, 0);
 		const removed = results.filter((entry) => entry.kept === undefined);
 		const freed = removed.reduce((sum, entry) => sum + entry.bytes, 0);
@@ -2291,7 +2294,7 @@ class OptChat {
 			return `${storeBytesLabel(entry.bytes)}  ${entry.path}  (${action})`;
 		});
 		const head = remove
-			? `OptChat prune: ${removed.length} of ${results.length} items older than ${days} days removed, ${storeBytesLabel(freed)} freed; ${storeBytesLabel(total - freed)} kept.`
+			? `OptChat prune: ${removed.length} of ${results.length} items older than ${days} days removed, ${storeBytesLabel(freed)} in removed files; ${storeBytesLabel(total - freed)} kept.`
 			: `OptChat prune: ${results.length} items older than ${days} days, ${storeBytesLabel(total)} total. Nothing was removed; add --delete.`;
 		return [head, ...lines].join("\n");
 	}
@@ -2381,7 +2384,7 @@ class OptChat {
 					ctx.ui.notify(await this.startNewChat(ctx), "info");
 					return;
 				case "prune":
-					ctx.ui.notify(await this.pruneCommand(argument, ctx), "info");
+					ctx.ui.notify(await this.pruneCommand(argument), "info");
 					return;
 				default:
 					throw new Error(`unknown subcommand "${action}" (use status, view, explain, index, export PATH, import PATH, rules [remove ID], new or prune [--days N] [--delete])`);

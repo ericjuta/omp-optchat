@@ -20,7 +20,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { createServer, Socket, type Server } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   DEFAULT_PAGE_BYTES, inspectImage, parseImageDescriptor, parseMetadata, readTextPage, validateImage,
@@ -97,6 +97,21 @@ const uuidV4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 const imageTempName = new RegExp(`^\\.image-${uuidV4}\\.tmp$`);
 const viewTempName = new RegExp(`^\\.view-${uuidV4}\\.tmp$`);
 
+/** Exact names written by the store. Maintenance must not expand these into globs. */
+export function isStreamFile(name: string): boolean {
+  const day = name.slice(0, 10);
+  const date = new Date(`${day}T00:00:00.000Z`);
+  return filePattern.test(name) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
+export function isImageFile(name: string): boolean {
+  return digestName.test(name) || imageTempName.test(name);
+}
+
+export function isViewFile(name: string): boolean {
+  return name === viewName || viewTempName.test(name);
+}
+
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -170,6 +185,32 @@ function parseMessage(value: unknown, where: string): Message {
     size: row.size, date: row.date,
     ...(metadata === undefined ? {} : { metadata }),
   });
+}
+
+/** Positive identification for prune. Never replay, repair, log or return any record text. */
+export function startsWithMessage(fd: number): boolean {
+  const limit = 8 * 1024 * 1024;
+  const chunk = Buffer.allocUnsafe(65_536);
+  const parts: Buffer[] = [];
+  let offset = 0;
+  while (offset < limit) {
+    const count = readSync(fd, chunk, 0, Math.min(chunk.length, limit - offset), offset);
+    if (!count) return false;
+    const bytes = chunk.subarray(0, count);
+    const newline = bytes.indexOf(10);
+    if (newline >= 0) {
+      const end = bytes.subarray(0, newline);
+      const line = parts.length ? Buffer.concat([...parts, end]) : end;
+      try {
+        return parseMessage(JSON.parse(decoder.decode(line)), "first record").i === 0;
+      } catch {
+        return false;
+      }
+    }
+    parts.push(Buffer.from(bytes));
+    offset += count;
+  }
+  return false;
 }
 
 function parseNode(value: unknown, where: string): TreeNode {
@@ -473,6 +514,56 @@ async function release(rootFd: number, streams: Stream[], lease?: Lease): Promis
     try { await closeLease(lease); } catch (error) { errors.push(error); }
   }
   if (errors.length) throw new AggregateError(errors, "Failed to close Store resources");
+}
+
+function leaseActive(lease: Lease): boolean {
+  return lease.kind === "flock" ? lease.active : !lease.failure && lease.server.listening;
+}
+
+/** Linux listing only. Connect to acquireLease's listener without binding its name. The caller owns rootFd. */
+export async function probeStoreLease(rootFd: number): Promise<"held" | "free" | "unknown"> {
+  if (process.platform !== "linux") return "unknown";
+  const socket = new Socket();
+  const result = Promise.withResolvers<"held" | "unknown">();
+  const timer = setTimeout(() => result.resolve("unknown"), 250);
+  try {
+    const { dev, ino } = fstatSync(rootFd, { bigint: true });
+    const key = createHash("sha256").update(`${dev}:${ino}`).digest("hex");
+    socket.once("connect", () => result.resolve("held"));
+    socket.once("error", result.reject);
+    socket.connect({ path: `\0omp-optchat-${key}` });
+    return await result.promise;
+  } catch (error) {
+    return hasCode(error, "ECONNREFUSED") ? "free" : "unknown";
+  } finally {
+    clearTimeout(timer);
+    socket.destroy();
+  }
+}
+
+/** Takes ownership of an already open root descriptor, even on conflict. No mkdir, chmod, replay or GC. */
+export async function withStoreLease<T>(rootFd: number, work: () => T): Promise<T> {
+  let lease: Lease | undefined;
+  try {
+    lease = await acquireLease(rootFd);
+    if (!leaseActive(lease)) throw new Error("Store lease failed");
+    return await work();
+  } finally {
+    await release(rootFd, [], lease);
+  }
+}
+
+// An opener can pause with rootFd before acquiring the lock. In the meantime another holder
+// can archive or prune that inode and a new writer can take its old name. Check the requested
+// path too: even fdPath() may have run after the move. Never start recovery on that stale fd.
+function checkOpeningRoot(rootFd: number, requested: string, canonical: string): void {
+  const held = fstatSync(rootFd, { bigint: true });
+  for (const path of new Set([requested, canonical])) {
+    const named = statSync(path, { bigint: true });
+    if (!held.nlink || held.dev !== named.dev || held.ino !== named.ino) {
+      throw new Error(`Store directory changed while opening ${requested}`);
+    }
+  }
 }
 
 function writeDurably(fd: number, text: string): void {
@@ -801,12 +892,14 @@ export class Store {
     if (typeof directory !== "string" || directory.length === 0) {
       throw new Error("Store directory must be a nonempty path");
     }
-    const rootFd = openRoot(resolve(directory));
+    const requested = resolve(directory);
+    const rootFd = openRoot(requested);
     const streams: Stream[] = [];
     let lease: Lease | undefined;
     try {
       const canonical = fdPath(rootFd);
       lease = await acquireLease(rootFd);
+      checkOpeningRoot(rootFd, requested, canonical);
       const main = openStream(rootFd, canonical, "main");
       streams.push(main);
       const tree = openStream(rootFd, canonical, "tree");
@@ -834,10 +927,7 @@ export class Store {
 
   private assertWritable(): void {
     if (this.closed) throw new Error("Store is closing or closed");
-    const leaseActive = this.lease.kind === "flock"
-      ? this.lease.active
-      : !this.lease.failure && this.lease.server.listening;
-    if (this.failed || !leaseActive) {
+    if (this.failed || !leaseActive(this.lease)) {
       throw new Error("Store write or lock failed; close and reopen before writing again");
     }
   }
@@ -861,8 +951,7 @@ export class Store {
     const readStream = (stream: Stream, receive: (value: unknown, where: string) => void) => {
       for (const name of readdirSync(descriptorPath(stream.fd)).sort()) {
         const path = join(stream.path, name);
-        if (!filePattern.test(name) || !Number.isFinite(Date.parse(`${name.slice(0, 10)}T00:00:00.000Z`)) ||
-          new Date(`${name.slice(0, 10)}T00:00:00.000Z`).toISOString().slice(0, 10) !== name.slice(0, 10)) {
+        if (!isStreamFile(name)) {
           throw new Error(`Unexpected Store stream entry: ${path}`);
         }
         const fd = openFile(at(stream.fd, name), path, constants.O_RDONLY);

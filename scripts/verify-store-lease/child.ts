@@ -6,7 +6,7 @@
  */
 import { spyOn } from "bun:test";
 import * as fs from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type * as Metrics from "../../src/metrics.ts";
@@ -52,6 +52,26 @@ function waitFor(go: string): void {
 	const deadline = Date.now() + 15_000;
 	while (!fs.existsSync(go)) {
 		if (Date.now() > deadline) throw new Error(`barrier ${go} never opened`);
+	}
+}
+
+/** Pause after the kernel returns the real root descriptor, before fdPath and acquireLease. */
+async function delayedOpen(dir: string, go: string): Promise<Record<string, unknown>> {
+	const native = fs.openSync;
+	let paused = false;
+	const spy = spyOn(fs, "openSync").mockImplementation((path, flags, mode) => {
+		const fd = native(path, flags, mode);
+		if (!paused && basename(String(path)) === basename(dir)) {
+			paused = true;
+			send({ event: "pinned" });
+			waitFor(go);
+		}
+		return fd;
+	});
+	try {
+		return await openStore(dir);
+	} finally {
+		spy.mockRestore();
 	}
 }
 
@@ -118,6 +138,8 @@ async function handle(command: Command): Promise<Record<string, unknown>> {
 	switch (command.cmd) {
 		case "open":
 			return openStore(command.dir ?? "");
+		case "delayed-open":
+			return delayedOpen(command.dir ?? "", command.go ?? "");
 		case "arm": {
 			send({ event: "armed" });
 			waitFor(command.go ?? "");
