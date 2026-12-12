@@ -78,7 +78,7 @@ export interface MemoryOptions {
 
 export interface MemoryReadiness {
   state: "ready" | "catching-up" | "provider-unavailable" | "local-failure";
-  /** All unbuilt leaves, including those outside the admission window. */
+  /** All leaves awaiting a successful view commit, including those outside the admission window. */
   missingLeaves: number;
   /** Eligible parents waiting to start, excluding running jobs. */
   queuedMerges: number;
@@ -571,9 +571,9 @@ export class Memory {
   private readonly queued = new Set<string>();
   /** Level-0 indexes below `frontier` are built or admitted. */
   private frontier = 0;
-  /** Admitted level-0 nodes not yet built, failed ones included. */
-  private unbuilt = 0;
-  /** Includes saved leaves beyond the first gap, even on restart. */
+  /** Admitted leaves awaiting a successful view commit, including saved nodes whose commit failed. */
+  private readonly unbuilt = new Set<number>();
+  /** Includes committed leaves beyond the first gap, even on restart. */
   private builtLeaves = 0;
   private first = 0;
   private readonly waiters = new Set<(settled: boolean) => void>();
@@ -624,7 +624,7 @@ export class Memory {
       bytes: compactorParts.reduce((sum, part) => sum + (this.node(part)?.size ?? 0), 0),
       pending: saved?.compacting ?? true,
     };
-    this.advanceFirst();
+    this.first = this.firstMissingAfterCommit();
     this.frontier = this.first;
     for (const node of store.nodes.values()) {
       if (node.l === 0) this.builtLeaves++;
@@ -637,11 +637,14 @@ export class Memory {
   append(kind: Kind, text: string, date?: Date, metadata?: MessageMetadata): Message {
     if (this.stopped) throw new Error("Memory is closed");
     const message = this.store.append(kind, text, date, metadata);
-    // A new message retries local failures. Provider failures already have a timer.
-    for (const part of this.failed.values()) this.enqueue(part);
+    // This snapshot also retries failed view commits. Only missing nodes need another job.
+    this.commit([...this.view, { l: 0, i: message.i }]);
+    for (const part of this.failed.values()) {
+      if (this.node(part)) this.recordCommit(part);
+      else this.enqueue(part);
+    }
     this.failed.clear();
     this.failedLeaves = 0;
-    this.commit([...this.view, { l: 0, i: message.i }]);
     this.schedulePump();
     return message;
   }
@@ -652,7 +655,7 @@ export class Memory {
   }
 
   /**
-   * Resolves true once every message is built, or false on abort, provider
+   * Resolves true once every leaf is committed, or false on abort, provider
    * pause, or when a failed branch cannot progress until the next append.
    */
   settle(signal?: AbortSignal): Promise<boolean> {
@@ -1004,8 +1007,19 @@ export class Memory {
     return bytes;
   }
 
-  private advanceFirst(): void {
-    while (this.first < this.store.messages.length && this.store.nodes.has(nodeKey(0, this.first))) this.first++;
+  /** A job can close only its own gap. An append can also close gaps left by failed view commits. */
+  private firstMissingAfterCommit(background?: ViewPart): number {
+    let first = this.first;
+    while (first < this.store.messages.length) {
+      const key = nodeKey(0, first);
+      if (!this.store.nodes.has(key)) break;
+      if (this.unbuilt.has(first)) {
+        const committing = background ? background.l === 0 && background.i === first : this.failed.has(key);
+        if (!committing) break;
+      }
+      first++;
+    }
+    return first;
   }
 
   /**
@@ -1014,7 +1028,7 @@ export class Memory {
    * message) publishes merges only when they bring the view down to its target in one go; otherwise the tiling
    * stays as it is until the next append, so the lines before the tail stay byte-identical between turns.
    */
-  private commit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background = false): void {
+  private commit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background?: ViewPart): void {
     const length = this.store.messages.length;
     let bytes = this.size(proposed);
     let view = proposed;
@@ -1032,11 +1046,12 @@ export class Memory {
         merged = false;
       }
     }
+    const first = this.firstMissingAfterCommit(background);
     // Restore an unchanged compactor exactly, including its pending latch. A
     // merely available parent is not an event that may rewrite a saved prefix.
     const compactor = preserveCompactor && !merged
       ? this.compactor
-      : this.advance(this.compactor, view, merged);
+      : this.advance(this.compactor, view, merged, first);
     const next: ViewSnapshot = {
       version: 2,
       length,
@@ -1049,6 +1064,7 @@ export class Memory {
       },
     };
     if (!sameSnapshot(this.store.viewSnapshot, next)) this.store.saveView(next);
+    this.first = first;
     this.view = view;
     this.bytes = bytes;
     this.compacting = compacting;
@@ -1056,7 +1072,7 @@ export class Memory {
   }
 
   /** Extends the built-prefix compactor from `previous`; pure except for node reads. */
-  private advance(previous: Compactor, view: readonly ViewPart[], reset: boolean): Compactor {
+  private advance(previous: Compactor, view: readonly ViewPart[], reset: boolean, first: number): Compactor {
     const next: Compactor = reset
       ? { length: 0, parts: [], bytes: 0, pending: true }
       : { length: previous.length, parts: previous.parts.slice(), bytes: previous.bytes, pending: previous.pending };
@@ -1064,7 +1080,7 @@ export class Memory {
       const width = 2 ** part.l;
       const end = (part.i + 1) * width;
       if (end <= next.length) continue;
-      if (end > this.first) break;
+      if (end > first) break;
       const node = this.node(part);
       if (!node) break;
       next.parts.push(part);
@@ -1142,10 +1158,10 @@ export class Memory {
   /** Admits level-0 leaves while fewer than ADMISSION_WINDOW admitted leaves are unbuilt. */
   private admit(): void {
     const length = this.store.messages.length;
-    while (this.frontier < length && this.unbuilt < ADMISSION_WINDOW) {
+    while (this.frontier < length && this.unbuilt.size < ADMISSION_WINDOW) {
       const i = this.frontier++;
       if (this.store.nodes.has(nodeKey(0, i))) continue;
-      this.unbuilt++;
+      this.unbuilt.add(i);
       this.enqueue({ l: 0, i });
     }
   }
@@ -1185,8 +1201,8 @@ export class Memory {
     }
     if (this.waiters.size > 0) {
       // Let independent leaves finish after a local failure, but never wait on optional merges alone.
-      if (this.first === this.store.messages.length) this.wake(true);
-      else if (remaining > 0 || this.failedLeaves === this.unbuilt) this.wake(false);
+      if (this.builtLeaves === this.store.messages.length) this.wake(true);
+      else if (remaining > 0 || this.failedLeaves === this.unbuilt.size) this.wake(false);
     }
   }
 
@@ -1324,15 +1340,16 @@ export class Memory {
       this.extractiveNodes++;
       this.reportExtractive(part);
     }
-    this.reported.delete(nodeKey(part.l, part.i));
-    if (part.l === 0) {
-      this.unbuilt--;
-      this.builtLeaves++;
-      if (part.i === this.first) this.advanceFirst();
-    }
     this.enqueueParent(part);
-    this.commit(this.view, false, false, true);
-    if (part.l === 0 && this.first === this.store.messages.length && !this.stopped && this.onReady) {
+    this.commit(this.view, false, false, part);
+    this.recordCommit(part);
+  }
+
+  private recordCommit(part: ViewPart): void {
+    this.reported.delete(nodeKey(part.l, part.i));
+    if (part.l !== 0 || !this.unbuilt.delete(part.i)) return;
+    this.builtLeaves++;
+    if (this.builtLeaves === this.store.messages.length && !this.stopped && this.onReady) {
       observe(this.onReady);
     }
   }

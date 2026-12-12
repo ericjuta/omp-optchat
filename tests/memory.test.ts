@@ -371,6 +371,84 @@ test("a failed leaf keeps its admission slot until a retry succeeds", async () =
   expect(reports[0]).toContain("local admission denied");
 });
 
+/** Install after the synchronous append snapshots, before the first background job. */
+function failNextView(store: Store): void {
+  const saveView = store.saveView.bind(store);
+  store.saveView = () => {
+    store.saveView = saveView;
+    throw new Error("view write failed");
+  };
+}
+
+test.each([2, 1])("a failed background view commit settles false until append (short messages: %i)", async (count) => {
+  const store = await openStore();
+  const model = new Model();
+  const reports: string[] = [];
+  const ready: number[] = [];
+  const memory = memoryFor(store, model, {
+    jobs: 1,
+    report: (message) => reports.push(message),
+    onReady() {
+      const saved = store.viewSnapshot;
+      ready.push(saved && "compactor" in saved ? saved.compactor.length : -1);
+    },
+  });
+  for (let i = 0; i < count; i++) memory.append("user", `short ${i}`);
+  failNextView(store);
+
+  const waiting = track(memory.settle());
+  await until(() => memory.status().pending === 0, "background jobs drained");
+  const idle = track(memory.settle());
+  await flush();
+  expect(idle).toEqual({ done: true, value: false });
+  expect(waiting).toEqual({ done: true, value: false });
+  expect(memory.readiness()).toMatchObject({ state: "local-failure", missingLeaves: 1, oldestMissing: 0 });
+  expect(ready).toEqual([]);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toContain("view write failed");
+  const leaf = store.nodes.get(nodeKey(0, 0));
+  expect(leaf?.text).toBe("user: short 0");
+
+  memory.append("user", "retry");
+  expect(memory.readiness()).toMatchObject({ state: "catching-up", missingLeaves: 1, oldestMissing: count });
+  expect(ready).toEqual([]);
+  const recovered = track(memory.settle());
+  await flush();
+  expect(recovered).toEqual({ done: true, value: true });
+  expect(memory.readiness()).toMatchObject({ state: "ready", missingLeaves: 0 });
+  expect(ready).toEqual([count + 1]);
+  expect(store.nodes.get(nodeKey(0, 0))).toBe(leaf);
+  expect(model.calls).toHaveLength(0);
+});
+
+test("a failed background view commit and a second local failure leave no idle waiter", async () => {
+  const store = await openStore();
+  const model = new Model();
+  const memory = memoryFor(store, model, { jobs: 1, nodeBytes: 16, report: () => {} });
+  memory.append("user", "short");
+  memory.append("user", "[m1] second long message");
+  failNextView(store);
+
+  const waiting = track(memory.settle());
+  await until(() => model.open().length === 1, "independent leaf starts");
+  expect(waiting.done).toBe(false);
+  model.take("[m1]").reject(new CompressorLocalError("local admission denied"));
+  await until(() => memory.status().pending === 0, "both leaves parked");
+  const idle = track(memory.settle());
+  await flush();
+  expect(idle).toEqual({ done: true, value: false });
+  expect(waiting).toEqual({ done: true, value: false });
+  expect(memory.readiness()).toMatchObject({ state: "local-failure", missingLeaves: 2, oldestMissing: 0 });
+
+  memory.append("user", "retry");
+  const recovered = track(memory.settle());
+  await until(() => model.open().length === 1, "only the missing node needs a retry");
+  model.take("[m1]").resolve(leafReply("s1"));
+  await flush();
+  expect(recovered).toEqual({ done: true, value: true });
+  expect(memory.readiness().state).toBe("ready");
+});
+
 test("the job cap bounds concurrent merges, and merges complete their parents", async () => {
   const store = await openStore();
   for (let i = 0; i < 8; i++) store.append("user", `[m${i}] seeded long message`);
