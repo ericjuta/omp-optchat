@@ -1,6 +1,6 @@
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { Buffer } from "node:buffer";
-import type { CompactionRequest } from "./memory.js";
+import type { CompactionRequest, Memory } from "./memory.js";
 import { PLUGIN_VERSION } from "./version.js";
 
 /**
@@ -103,6 +103,8 @@ export interface RequestRefusalRow {
 	readonly type: "request-refusal";
 	readonly at: string;
 	readonly reason: RequestRefusalReason;
+	/** Only for settlement refusals. No message IDs or contents. */
+	readonly readiness?: Pick<ReturnType<Memory["readiness"]>, "state" | "missingLeaves" | "queuedMerges" | "capacity">;
 	readonly hostMessages: number;
 	readonly openTurn: boolean;
 	readonly hasRecoveryPointer: boolean;

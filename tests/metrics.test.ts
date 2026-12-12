@@ -59,6 +59,7 @@ const USAGE: CompressorUsage = {
 };
 
 interface ChatOptions {
+  settleTimeoutMs?: number;
   /** Scripted replies in arrival order. Later requests get a short summary. */
   replies?: readonly (string | Response)[];
   /** Runs before every compressor provider attempt; the attempt is sent when it settles true. */
@@ -71,7 +72,7 @@ async function openChat(options: ChatOptions = {}): Promise<{ host: FakeHost; me
   const compressor = await startCompressorServer(options.replies);
   servers.push(compressor);
   const seen: CompressorUsage[] = [];
-  const host = await openFakeHost(createOptChat({ onCompressorUsage: (usage) => seen.push(usage), admitCompressorCall: options.admit }), {
+  const host = await openFakeHost(createOptChat({ settleTimeoutMs: options.settleTimeoutMs, onCompressorUsage: (usage) => seen.push(usage), admitCompressorCall: options.admit }), {
     directory: join(root, "chat"),
     flags: { ...ALL_GATES_OFF, ...SMALL_NODES },
     model: compressor.model,
@@ -365,6 +366,46 @@ describe("host compaction rows", () => {
 });
 
 describe("request refusal rows", () => {
+  for (const switchSession of [false, true]) {
+    test(`settlement recovery waits for the saved request and respects session switch=${switchSession}`, async () => {
+      const first = Promise.withResolvers<boolean>();
+      const second = Promise.withResolvers<boolean>();
+      let calls = 0;
+      const { host, metrics } = await openChat({ settleTimeoutMs: 50, admit: () => {
+        calls++;
+        return calls === 1 ? first.promise : calls === 2 ? second.promise : true;
+      } });
+      const noticeCount = () => host.notices.filter(n => n.message.includes("You can resend")).length;
+      try {
+        const transcript = await talk(host, [], "blocked source ".repeat(20));
+        await until(() => calls > 0, "blocked source");
+        const prompt = host.user("another long message ".repeat(20));
+        expect(await host.context([...transcript, prompt])).toEqual({ messages: [] });
+        expect(host.aborts).toBe(1);
+        expect(rowsOfType(metrics, "request-refusal")[0]?.readiness).toMatchObject({ state: "catching-up", missingLeaves: 1 });
+        await host.fire("agent_end", { messages: [...transcript, prompt] });
+        await until(() => calls >= 2, "pending second summary");
+        if (switchSession) await host.fire("session_switch");
+        first.resolve(true);
+        expect(noticeCount()).toBe(0);
+        second.resolve(true);
+        if (switchSession) {
+          // The switch cancels outstanding admissions. An append retries those local failures.
+          await until(async () => (await statusOf(host)).includes("compressor jobs running: 0"), "old jobs cancelled");
+          expect(await statusOf(host)).toContain("summaries: local-failure");
+          const next = host.user("new session record");
+          await host.fire("message_end", { message: next });
+          await host.fire("agent_end", { messages: [next] });
+        }
+        const deadline = performance.now() + 3_000;
+        while (!(await statusOf(host)).includes("summaries: ready") && performance.now() < deadline) await Bun.sleep(10);
+        expect(await statusOf(host)).toContain("summaries: ready");
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(noticeCount()).toBe(switchSession ? 0 : 1);
+        expect(readFileSync(metrics, "utf8")).not.toContain("another long message");
+      } finally { first.resolve(true); second.resolve(true); }
+    });
+  }
   test("an SDK HTTP failure preserves its status and Retry-After and refuses a turn without passing through history", async () => {
     // The SDK carries the hint beyond the first 200 diagnostic characters. No live provider or wall-clock sleep.
     const upstream = Response.json({ error: { message: "Forbidden. " + "detail ".repeat(50) } }, {
@@ -388,6 +429,8 @@ describe("request refusal rows", () => {
     expect(rowsOfType(metrics, "request-refusal").map((row) => row.reason)).toEqual(["summary-failed"]);
     expect(compressor.bodies).toHaveLength(1);
     expect(await statusOf(host)).toContain("compressor: paused");
+    expect(await statusOf(host)).toContain("provider-unavailable");
+    expect(rowsOfType(metrics, "request-refusal")[0]?.readiness).toMatchObject({ state: "provider-unavailable", capacity: 0 });
   });
   test("a lost turn aborts once, but a steering batch does not; record only its fixed reason and shape", async () => {
     const { host, metrics } = await openChat();

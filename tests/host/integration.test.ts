@@ -2375,6 +2375,7 @@ async function settleTimeout(ctx: CaseContext): Promise<Evidence> {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
     assert.deepEqual(diagnostic, {
       type: "request-refusal", pluginVersion: pkg.version, reason: "settle-timeout", hostMessages: 1,
+      readiness: { state: "catching-up", missingLeaves: 1, queuedMerges: 0, capacity: 1 },
       openTurn: false, hasRecoveryPointer: false, priorInTurnCut: false,
     });
     assert.equal(fixture.chat().length, 0, "zero chat requests");
@@ -2573,7 +2574,8 @@ async function backgroundReport(ctx: CaseContext): Promise<Evidence> {
     await host.idle();
     const rows = await durableRows(ctx, 6, "after-report durable rows");
     assert.deepEqual(host.runtimeErrors, [], "no extension runtime or send errors");
-    assert.deepEqual(host.notices.filter((notice) => notice.type !== "info"), [], "no refusal or failure notices");
+    assert.deepEqual(host.notices.filter((notice) => notice.type !== "info").map(n => [n.type, n.message.includes("--no-session --optchat-disposable")]),
+      [["warning", true]], "only the in-memory session warning, no refusal or failure notices");
     fixture.assertScriptsConsumed();
     const chats = fixture.chat().map((capture) => capture.body);
     assert.equal(chats.length, 3, "warm-up, report run and after-report turn: one chat request each");
@@ -2645,7 +2647,8 @@ async function backgroundReportCold(ctx: CaseContext): Promise<Evidence> {
     const report = await deliverReport(host, fixture, channel);
     const rows = await durableRows(ctx, 2, "cold report durable rows");
     assert.deepEqual(host.runtimeErrors, [], "no extension runtime or send errors");
-    assert.deepEqual(host.notices.filter((notice) => notice.type !== "info"), [], "no refusal or failure notices");
+    assert.deepEqual(host.notices.filter((notice) => notice.type !== "info").map(n => [n.type, n.message.includes("--no-session --optchat-disposable")]),
+      [["warning", true]], "only the in-memory session warning, no refusal or failure notices");
     fixture.assertScriptsConsumed();
     assert.equal(fixture.chat().length, 1, "the report was answered by exactly one chat request");
 

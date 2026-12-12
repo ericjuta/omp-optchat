@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { MESSAGE_KINDS, utf8Bytes, utf8Prefix, type SearchOptions, type SearchResult } from "./memory.js";
+import { ContextPressure } from "./pressure.js";
 import { registerEvidenceTool } from "./system1/evidence.js";
 
 /** Stored image bytes and their MIME type; never a path. */
@@ -311,6 +312,7 @@ interface ChildEvidenceTurn {
 }
 
 interface ChildEvidenceContext {
+	observe?: (current: ExtensionContext) => void;
 	turn: ChildEvidenceTurn | undefined;
 }
 
@@ -341,6 +343,11 @@ function childEvidenceContext(pi: ExtensionAPI): ChildEvidenceContext {
 			}
 			if (keep) messages?.push(message);
 			else messages ??= event.messages.slice(0, index);
+		}
+		try {
+			state.observe?.(current);
+		} catch {
+			// Diagnostics never bypass the stale-pack filter.
 		}
 		return messages === undefined ? undefined : { messages };
 	});
@@ -384,6 +391,7 @@ function childEvidenceMessage(text: string): string | undefined {
 export function attachChildView(pi: ExtensionAPI, ctx: ExtensionContext, guide: string): void {
 	const evidenceContext = childEvidenceContext(pi);
 	evidenceContext.turn = undefined;
+	evidenceContext.observe = undefined;
 	const manager = ctx.sessionManager.getArtifactManager();
 	if (!manager) return;
 	const source = adoptChildSource(manager);
@@ -403,6 +411,14 @@ export function attachChildView(pi: ExtensionAPI, ctx: ExtensionContext, guide: 
 		current.sessionManager.getSessionId() === sessionId;
 	const admit: Admission = (current) => {
 		if (!attached(current)) throw new Error("the parent chat view is not attached to this session");
+	};
+	const pressure = new ContextPressure();
+	const viewBytes = utf8Bytes(view.render);
+	evidenceContext.observe = (current) => {
+		if (!attached(current)) return;
+		// Child history is not the parent's current turn. Report only what the host and snapshot supply.
+		const warning = pressure.observe(current, viewBytes);
+		if (warning) current.ui.notify(warning, "warning");
 	};
 	registerMemoryTools(pi, view, admit);
 	const evidence = view.evidence;

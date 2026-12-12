@@ -46,6 +46,7 @@ import {
 	registerFlags,
 	type OptChatConfig,
 } from "./config.js";
+import { ContextPressure } from "./pressure.js";
 import { exportHtml, importHistory } from "./history.js";
 import { writeExportFile } from "./export-file.js";
 import { attachChildView, publishChildSource, registerMemoryTools, UNGUARDED, type ChildView, type PageEnvelope, type WorkEnvelope } from "./handoff.js";
@@ -597,6 +598,7 @@ function mark(message: AgentMessage): Mark {
 interface Turn {
 	/** Snapshot taken before the turn's first message was logged; sent unchanged on every request. */
 	blocks: TextContent[];
+	readonly viewBytes: number;
 	partition: ViewPartition;
 	timestamp: number;
 	/** Human rules present when the turn opened. Additions stay frozen; retired identities are filtered on emission. */
@@ -711,6 +713,8 @@ class OptChat {
 	/** Compactions the compressor refused that were retried with the main model, this process. */
 	private mainRetries = 0;
 	private lastRequestRefusal: RequestRefusalReason | undefined;
+	private awaitingRecovery?: Memory;
+	private readonly pressure = new ContextPressure();
 	private store: Store | undefined;
 	private memory: Memory | undefined;
 	private lastEvidence: { memory: Memory; upperBound: number; result: EvidenceResult } | undefined;
@@ -865,6 +869,7 @@ class OptChat {
 				viewBytes: config.viewBytes,
 				jobs: config.jobs,
 				tries: config.tries,
+				onReady: () => this.checkRecovery(memory),
 				report: (message) => this.notify(`OptChat compressor: ${message}`, "warning"),
 				// With the value-score gate off, the compressor is never asked for a hint.
 				hint: config.gates.valueScore ? (source, signal) => this.valueHintFor(source, signal) : undefined,
@@ -1597,12 +1602,34 @@ class OptChat {
 		}
 	}
 
+	/** A refused prompt is itself queued for append. Don't announce readiness until it too has a leaf. */
+	private checkRecovery(memory: Memory): void {
+		if (!memory || memory !== this.awaitingRecovery) return;
+		const chain = this.logChain;
+		void chain.then(() => {
+			if (this.awaitingRecovery !== memory || this.memory !== memory || this.state.kind !== "ready") return;
+			if (chain !== this.logChain) return this.checkRecovery(memory);
+			if (memory.readiness().missingLeaves !== 0) return;
+			this.awaitingRecovery = undefined;
+			this.notify("OptChat: summaries are ready. You can resend your unanswered request. Nothing was resent automatically.", "info");
+		});
+	}
+
 	/** The only supported way to stop a request from a context hook: abort the run, send nothing. */
 	private refuse(ctx: ExtensionContext, reason: RequestRefusalReason, notice: string, hostMessages: number): ContextEventResult {
 		ctx.abort();
 		this.lastRequestRefusal = reason;
+		const blocked = reason === "summary-failed" || reason === "settle-timeout";
+		const queue = blocked ? this.memory?.readiness() : undefined;
+		if (blocked && this.memory) {
+			this.awaitingRecovery = this.memory;
+			this.checkRecovery(this.memory);
+		}
 		this.record({
 			type: "request-refusal",
+			...(queue && { readiness: {
+				state: queue.state, missingLeaves: queue.missingLeaves, queuedMerges: queue.queuedMerges, capacity: queue.capacity,
+			} }),
 			at: new Date().toISOString(),
 			reason,
 			hostMessages,
@@ -1724,7 +1751,10 @@ class OptChat {
 			const extra: UserMessage[] = rules.length > 0
 				? [{ role: "user", content: [{ type: "text", text: renderRules(rules) }], timestamp: turn.timestamp }]
 				: [];
-			return { messages: [view, ...extra, ...turn.extra, ...messages.slice(start)] };
+			const tail = messages.slice(start);
+			const warning = this.pressure.observe(ctx, turn.viewBytes, tail);
+			if (warning) this.notify(warning, "warning");
+			return { messages: [view, ...extra, ...turn.extra, ...tail] };
 		} catch (error) {
 			const reason = error instanceof Refusal ? error.message : `OptChat refused the request: ${errorText(error)}`;
 			if (!(error instanceof Refusal) && this.state.kind === "ready") this.fail(reason);
@@ -1827,6 +1857,7 @@ class OptChat {
 		memory: Memory,
 		deadline: number,
 	): Promise<Turn | undefined> {
+		this.awaitingRecovery = undefined;
 		// Context calls are sequential: an unfinished earlier wait was abandoned by the host.
 		if (this.pending) this.supersede(this.pending);
 		// The new prompt batch and the host context queued with it: everything after the last logged message.
@@ -1860,7 +1891,9 @@ class OptChat {
 				throw new Refusal(
 					"summary-failed",
 					"OptChat: a memory summary failed, so nothing was sent. Your message is saved in the chat log, unanswered. " +
-						"Resend after the summaries are ready.",
+						(memory.readiness().state === "provider-unavailable"
+							? "The compressor provider is unavailable. Check /optchat status before resending."
+							: "Check /optchat status for a local failure before resending."),
 				);
 			}
 			throw new Refusal(
@@ -1871,14 +1904,16 @@ class OptChat {
 			);
 		}
 		const first = tail[0];
-		const blocks = viewBlocks(memory.render(), ctx.model);
+		const rendered = memory.render();
+		const viewBytes = Buffer.byteLength(rendered);
+		const blocks = viewBlocks(rendered, ctx.model);
 		const timestamp = first ? stamp(first) : Date.now();
 		this.logNew(tail);
 		const partition = viewPartition(ctx.model);
 		const rules = this.rules?.active() ?? [];
 		const turn: Turn = first
-			? { blocks, partition, timestamp, rules, extra: [], first: mark(first) }
-			: { blocks, partition, timestamp, rules, extra: [], after: start > 0 ? mark(messages[start - 1]!) : undefined };
+			? { blocks, viewBytes, partition, timestamp, rules, extra: [], first: mark(first) }
+			: { blocks, viewBytes, partition, timestamp, rules, extra: [], after: start > 0 ? mark(messages[start - 1]!) : undefined };
 		this.turn = turn;
 		// Freeze additions and prefetch with the view; context drops any rules retired during this await.
 		turn.extra = await this.extraFor(tail, memory, ctx, deadline, timestamp);
@@ -2118,6 +2153,8 @@ class OptChat {
 		this.leaseRetryAttempt?.abort();
 		this.passiveRunOpen = false;
 		this.lastRequestRefusal = undefined;
+		this.awaitingRecovery = undefined;
+		this.pressure.reset();
 		this.saveUnanswered();
 		this.projectEvidence?.reset();
 		this.lastEvidence = undefined;
@@ -2139,6 +2176,7 @@ class OptChat {
 	 * archive path is returned.
 	 */
 	async shutdown(archiveAt?: Date): Promise<string | undefined> {
+		this.awaitingRecovery = undefined;
 		if (this.state.kind === "inactive") this.state.retry = undefined;
 		this.leaseRetryAttempt?.abort();
 		this.externalReadsOpen = false;
@@ -2206,6 +2244,8 @@ class OptChat {
 		this.gateFailure = undefined;
 		this.mainRetries = 0;
 		this.lastRequestRefusal = undefined;
+		this.awaitingRecovery = undefined;
+		this.pressure.reset();
 		const failure = await this.reopen(ctx);
 		if (failure !== undefined) {
 			throw new Error(
@@ -2401,6 +2441,8 @@ class OptChat {
 			`OptChat: ${state.kind === "failed" || state.kind === "inactive" ? `${state.kind}: ${state.reason}` : state.kind}`,
 			...diagnosticStatusLines(ctx, this.lastMainCacheMode, this.lastCompressorCacheMode),
 		];
+		const pressure = this.pressure.status();
+		if (pressure) lines.push(pressure);
 		if (this.lastRequestRefusal) lines.push(`last OptChat request refusal: ${this.lastRequestRefusal}`);
 		if (this.config) {
 			lines.push(`directory: ${this.store?.directory ?? this.config.directory}`);
@@ -2413,6 +2455,9 @@ class OptChat {
 				`view: ${status.parts} lines, ${status.viewBytes} of ${this.config!.viewBytes} bytes`,
 				`compressor fallbacks: ${this.mainRetries} main-model retries; ${status.extractive} unsummarized stand-ins`,
 			);
+			const queue = this.memory.readiness();
+			const oldest = queue.oldestMissing === undefined ? "" : ` (oldest message ${queue.oldestMissing})`;
+			lines.push(`summaries: ${queue.state}; missing leaves: ${queue.missingLeaves}${oldest}; queued merges: ${queue.queuedMerges}; job limit: ${queue.capacity}/${this.config!.jobs}`);
 			if (status.backoffMs > 0) lines.push(`compressor: paused (next attempt in about ${Math.ceil(status.backoffMs / 1_000)} s or later)`);
 			// Shown once the compressor has run, so an idle status stays unchanged.
 			if (status.compressorCalls > 0) {
