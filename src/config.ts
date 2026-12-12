@@ -90,6 +90,11 @@ export function registerFlags(api: FlagRegistrar): void {
     default: false,
     description: "Disable OptChat memory for this session, even when --optchat is present",
   });
+  api.registerFlag("optchat-disposable", {
+    type: "boolean",
+    default: false,
+    description: "Skip OptChat for this run, even with --optchat. Also pass --no-session to skip OMP session files.",
+  });
   api.registerFlag("optchat-dir", {
     type: "string",
     description: "Private memory directory (default: one per git worktree under optchat-worktrees, else optchat, or one per working directory under optchat-dirs while optchat is in use; all under the OMP agent directory)",
@@ -248,6 +253,7 @@ function boolean(value: FlagValue, flag: string, fallback: boolean): boolean {
 /** Read activation alone so opted-out sessions never initialize memory or model work. */
 export function readEnabled(api: FlagReader): boolean {
   if (boolean(api.getFlag("no-optchat"), "no-optchat", false)) return false;
+  if (boolean(api.getFlag("optchat-disposable"), "optchat-disposable", false)) return false;
   return boolean(api.getFlag("optchat"), "optchat", DEFAULTS.enabled);
 }
 

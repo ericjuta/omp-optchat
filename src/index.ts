@@ -2686,6 +2686,20 @@ class OptChat {
 	}
 }
 
+/** Persistent sessions have an allocated path even before the host writes the first entry. */
+function warnInMemoryHost(ctx: ExtensionContext): void {
+	try {
+		if (typeof ctx.sessionManager.getSessionFile !== "function" || ctx.sessionManager.getSessionFile() !== undefined) return;
+		const warning = "OptChat: OMP has no session file, but OptChat can still read and save permanent history. " +
+			"For a disposable run use --no-session --optchat-disposable (or --no-optchat).";
+		// Print mode can have a no-op UI. Never mix diagnostics into stdout or JSON output.
+		if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+		else console.warn(warning);
+	} catch {
+		// Optional diagnostics cannot gate startup.
+	}
+}
+
 /** OptChat for OMP: active by default for the main agent, unless explicitly opted out. */
 export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) => void {
 	const settleTimeoutMs = options.settleTimeoutMs ?? SETTLE_TIMEOUT_MS;
@@ -2715,7 +2729,7 @@ export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) 
 		};
 
 		pi.registerCommand("optchat", {
-			description: "OptChat memory: status | view | explain | index | export PATH | import PATH | rules [remove ID] | new",
+			description: "OptChat memory: status | view | explain | index | export PATH | import PATH | rules [remove ID] | prune [--days N] [--delete] | new",
 			handler: async (args, ctx) => {
 				if (!chat) {
 					const inactive = "OptChat is not active in this session (main sessions are active unless opted out with --no-optchat).";
@@ -2740,6 +2754,7 @@ export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) 
 				// Invalid activation must enter the same fail-closed startup as any other
 				// malformed config: open() reports it and installed context hooks refuse prompts.
 			}
+			warnInMemoryHost(ctx);
 			const active = new OptChat(pi, settleTimeoutMs, observe, metricsFile, policy, judges, options.extractor ?? hostExtractor);
 			chat = active;
 			// Registered for every opted-in main session. An inactive one (startup lease conflict) passes through.

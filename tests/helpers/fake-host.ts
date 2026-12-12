@@ -24,6 +24,8 @@ export interface Confirm {
 }
 
 export interface FakeHostOptions {
+  /** null represents a host with session persistence disabled. */
+  sessionFile?: string | null;
   /** Extra or overriding flags; the memory directory flag is set unless overridden with undefined (absent). */
   flags?: Record<string, string | boolean | undefined>;
   /** Reuse a directory (seeded or from an earlier host); otherwise a fresh temporary one. */
@@ -214,6 +216,7 @@ export async function openFakeHost(
     agent: { kind: options.agentKind ?? "main" },
     sessionManager: {
       getSessionId: () => "optchat-system1-session",
+      getSessionFile: () => options.sessionFile === null ? undefined : options.sessionFile ?? join(directory, "host.jsonl"),
       getArtifactManager: () => options.artifactManager,
       getBranch: () => [],
     },
