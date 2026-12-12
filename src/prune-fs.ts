@@ -1,4 +1,4 @@
-import { dlopen, FFIType as t, ptr } from "bun:ffi";
+import { dlopen, FFIType as t, ptr, type Library } from "bun:ffi";
 import { closeSync, constants, openSync, readFileSync } from "node:fs";
 
 // Node has no *at calls. In particular, macOS F_GETPATH gives a pathname that
@@ -9,20 +9,24 @@ const O_CLOEXEC = darwin ? 0x01000000 : 0x80000;
 const AT_REMOVEDIR = darwin ? 0x0080 : 0x200;
 const NO_REPLACE = darwin ? 0x4 : 1; // RENAME_EXCL / RENAME_NOREPLACE
 
-function load() {
+const bindings = {
+  openat: { args: [t.i32, t.ptr, t.i32], returns: t.i32 },
+  mkdirat: { args: [t.i32, t.ptr, darwin ? t.u16 : t.u32], returns: t.i32 },
+  unlinkat: { args: [t.i32, t.ptr, t.i32], returns: t.i32 },
+  [rename]: { args: [t.i32, t.ptr, t.i32, t.ptr, t.u32], returns: t.i32 },
+} as const;
+
+type PruneLibrary = Library<typeof bindings>;
+let libc: PruneLibrary | undefined;
+
+function load(): PruneLibrary {
   const library = darwin ? "libSystem.B.dylib" : "libc.so.6";
   try {
-    return dlopen(library, {
-      openat: { args: [t.i32, t.ptr, t.i32], returns: t.i32 },
-      mkdirat: { args: [t.i32, t.ptr, darwin ? t.u16 : t.u32], returns: t.i32 },
-      unlinkat: { args: [t.i32, t.ptr, t.i32], returns: t.i32 },
-      [rename]: { args: [t.i32, t.ptr, t.i32, t.ptr, t.u32], returns: t.i32 },
-    });
+    return dlopen(library, bindings);
   } catch (cause) {
     throw new Error(`Cannot load native prune functions from ${library}: ${String(cause)}`, { cause });
   }
 }
-let libc: ReturnType<typeof load> | undefined;
 
 function component(name: string): Buffer {
   if (!name || name === "." || name === ".." || /[\0/]/.test(name)) throw new Error("Invalid prune entry");

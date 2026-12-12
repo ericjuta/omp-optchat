@@ -199,7 +199,7 @@ Imports explicitly downgrade tool-success/error claims to historical imported ou
 
 Run `/optchat prune` first and review the paths. **Deletion permanently removes the log, summaries, images and sidecars.** This is an explicit exception to the append-only rule. Back up anything you need. A later `--delete` scans again; it does not reuse the list as authorization.
 
-Both scans recognize only standard names and layouts, and the earliest log file must begin with a valid OptChat message 0. They count regular files one level inside `main/`, `tree/` and `images/` and the known sidecars. Unexpected entries, aliases, another mount inside the store, an empty or damaged log, or a failed check leave a store out of the results. A scan that lists nothing does not prove that no old data exists. An unsupported platform or a missing system call is reported as an error, not as an empty list.
+Both scans recognize only standard names and layouts, and the earliest log file must begin with a valid OptChat message 0. They count regular files one level inside `main/`, `tree/` and `images/` and the known sidecars. Unexpected entries, aliases, another mount inside the store, an empty log, a first record that is invalid or exceeds 8 MiB, or a failed check leave a store out of the results. A scan that lists nothing does not prove that no old data exists. An unsupported platform or a missing system call is reported as an error, not as an empty list.
 
 An archive's age is the later of its newest file write and the UTC stamp in its name, so an archive made today from an old chat is not stale today.
 
