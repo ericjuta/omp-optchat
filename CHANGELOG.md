@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Foreground cache coordination now waits up to one second for a matching compressor writer. Writer protection remains 20 seconds. New `cache-hook` metrics distinguish timeouts from uncontended requests without recording prompt text. Shorter waits can cost additional cache writes; savings are unproved.
+
 ## 0.18.0 — 2026-12-12
 
 - **Review stale stores before deleting them.** `/optchat prune` still lists by default. `--delete` now requires a recognized store whose log begins with a valid OptChat message, and the actual writer lease. OptChat checks identity, age and contents again before removing files, and refuses a store that contains another mount. It skips the current store, live writers and uncertain candidates. An archive made today from an old chat no longer counts as stale. A writer that opened a directory before it moved must verify its identity after acquiring the lease. No migration is required. A store 0.17.1 listed can be absent now; that means it failed a check, not that it was removed.

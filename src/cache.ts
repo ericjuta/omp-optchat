@@ -553,6 +553,8 @@ interface CacheWaiter {
 const NO_CACHE_WRITER: OptChatCacheRelease = () => {};
 const CACHE_WRITER_FAILSAFE_MS = 20_000;
 
+export type ForegroundWait = "unsupported" | "clear" | "released" | "timeout";
+
 /**
  * One coordinator per extension instance AND auth/session fence; replace or
  * clear it when that fence changes. Main and compressor use the same instance.
@@ -569,15 +571,17 @@ export class OptChatCacheCoordinator {
 	private readonly writers = new Set<CacheWriter>();
 	private readonly waiters = new Set<CacheWaiter>();
 
-	constructor(private readonly failSafeMs = CACHE_WRITER_FAILSAFE_MS) {}
+	constructor(private readonly failSafeMs = CACHE_WRITER_FAILSAFE_MS, private readonly foregroundMs = 1_000) {}
 
 	acquire(payload: unknown, model: Model, options: { signal?: AbortSignal } = {}): Promise<OptChatCacheRelease> {
 		return this.enter(payload, model, options.signal, true);
 	}
 
 	/** Wait until no unreleased writer covers this request's prefixes; never write. */
-	async wait(payload: unknown, model: Model, options: { signal?: AbortSignal } = {}): Promise<void> {
-		await this.enter(payload, model, options.signal, false);
+	async wait(payload: unknown, model: Model, options: { signal?: AbortSignal } = {}): Promise<ForegroundWait> {
+		const observation: { result: ForegroundWait } = { result: "unsupported" };
+		await this.enter(payload, model, options.signal, false, observation);
+		return observation.result;
 	}
 
 	private async enter(
@@ -585,6 +589,7 @@ export class OptChatCacheCoordinator {
 		model: Model,
 		signal: AbortSignal | undefined,
 		claim: boolean,
+		observation?: { result: ForegroundWait },
 	): Promise<OptChatCacheRelease> {
 		signal?.throwIfAborted();
 		const prefixes = cachePrefixes(payload, model, claim);
@@ -592,7 +597,10 @@ export class OptChatCacheCoordinator {
 		const release = await new Promise<OptChatCacheRelease>((resolve, reject) => {
 			let settled = false;
 			const cancel = () => waiter.finish();
-			const timer = setTimeout(() => waiter.finish(NO_CACHE_WRITER), this.failSafeMs);
+			const timer = setTimeout(() => {
+				if (observation) observation.result = "timeout";
+				waiter.finish(NO_CACHE_WRITER);
+			}, claim ? this.failSafeMs : Math.min(this.foregroundMs, this.failSafeMs));
 			timer.unref?.();
 			const waiter: CacheWaiter = {
 				prefixes,
@@ -615,6 +623,8 @@ export class OptChatCacheCoordinator {
 			signal?.addEventListener("abort", cancel, { once: true });
 			if (signal?.aborted) cancel();
 			else this.drain();
+			// drain settles uncontended requests synchronously. Only this reader times out.
+			if (observation) observation.result = settled ? "clear" : "released";
 		});
 		// Release-before-abort in the same tick must not leak a just-granted writer.
 		if (signal?.aborted) {

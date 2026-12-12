@@ -1,6 +1,7 @@
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import type { CompactionRequest, MemoryReadiness } from "./memory.js";
+import type { ForegroundWait, OptChatCacheMode } from "./cache.js";
 import { PLUGIN_VERSION } from "./version.js";
 
 /**
@@ -154,8 +155,18 @@ export interface JudgmentRow {
 	readonly ms: number;
 }
 
+/** Active main hook, possibly a side request. Not a send, response, or hit. */
+export interface CacheHookRow {
+	readonly type: "cache-hook";
+	readonly at: string;
+	readonly mode: OptChatCacheMode;
+	readonly route: "codex-lb" | "other";
+	readonly wait: ForegroundWait;
+	readonly waitMs: number;
+}
+
 /** Every row type the sink holds. */
-export type MetricRow = CompressorUsage | HostCompactionRow | RequestRefusalRow | RulesRow | JudgmentRow;
+export type MetricRow = CacheHookRow | CompressorUsage | HostCompactionRow | RequestRefusalRow | RulesRow | JudgmentRow;
 
 /** Bounds provider error text for diagnostics: control characters removed, at most 200 characters. */
 export function boundedProviderError(value: unknown): string | null {

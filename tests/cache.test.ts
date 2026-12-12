@@ -1483,6 +1483,21 @@ describe("cache-prefix writer coordination", () => {
     expect(settled).toBe(true);
   });
 
+  test("foreground deadline leaves the compressor writer intact", async () => {
+    const gate = new OptChatCacheCoordinator(5000, 10);
+    const model = anthropicModel();
+    const payload = encoded();
+    const release = await gate.acquire(payload, model);
+    try {
+      expect(await gate.wait(payload, model)).toBe("timeout");
+      const next = gate.wait(payload, model);
+      release(true);
+      expect(await next).toBe("released");
+      expect(await gate.wait(payload, model)).toBe("clear");
+      expect(await gate.wait({}, model)).toBe("unsupported");
+    } finally { gate.clear(); }
+  });
+
   test("wait without a writer resolves immediately and claims no writer", async () => {
     const gate = coordinator();
     const model = anthropicModel();

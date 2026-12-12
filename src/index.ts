@@ -1679,7 +1679,13 @@ class OptChat {
 		// compressor writers already covering its prefix.
 		const signal = AbortSignal.any([this.mainWaits.signal, this.cacheFence.signal]);
 		try {
-			await this.cache.wait(encoded, ctx.model, { signal });
+			const route = ctx.model.provider === "codex-lb" ? "codex-lb" : "other";
+			const start = performance.now();
+			const wait = await this.cache.wait(encoded, ctx.model, { signal });
+			if (!signal.aborted) this.record({
+				type: "cache-hook", at: new Date().toISOString(), mode, route, wait,
+				waitMs: Math.round(performance.now() - start),
+			});
 		} catch (error) {
 			if (!signal.aborted) throw error;
 		}

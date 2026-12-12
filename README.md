@@ -605,7 +605,9 @@ This avoids exposing tools that the host hides. OMP's public tool inventory is n
 
 OMP's public provider hooks carry no request identity, and side requests share them. Provider retries or advisors can report a response without a matching request event. The plugin therefore tracks only compressor requests as in-flight cache writers. Main requests can wait for those writers but are not tracked themselves. They still use the provider's normal cache.
 
-Compressor callbacks are directly correlated. An abandoned tracked writer has a 20-second fail-open bound. Other extensions that change payloads after this plugin's hook are outside its prefix-sharing guarantee.
+Compressor callbacks are directly correlated. An abandoned tracked writer has a 20-second fail-open bound. A foreground request stops waiting after a one-second timer without releasing the writer. This can duplicate prefix writes. It does not bound provider latency or the separate summary wait.
+
+The private metric sink records `cache-hook` for active, non-idle main-hook calls that finish coordination. Rows contain version, time, local mutation mode, provider class (`codex-lb` by exact provider ID, otherwise `other`), coordination milliseconds and outcome (`unsupported`, `clear`, `released`, `timeout`). A release can mean failure. These are not sends, turn counts or provider hits. Other extensions that change payloads after this plugin's hook are outside its prefix-sharing guarantee.
 
 #### Stateless OpenAI requests
 

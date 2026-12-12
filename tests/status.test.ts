@@ -178,6 +178,20 @@ describe("/optchat status cache observations", () => {
     expectModes(await statusOf(host), "anthropic-breakpoints");
   });
 
+  test("cache hook records bounded labels, not prompt or arbitrary provider text", async () => {
+    const host = await open();
+    await encodeCachedMainRequest(host, [], "PRIVATE_PROMPT_SENTINEL");
+    host.ctx.model = { ...anthropicModel(), provider: "PRIVATE_PROVIDER_SENTINEL" };
+    await host.fire("before_provider_request", { payload: {} });
+    const rows = readFileSync(`${host.directory}/metrics.jsonl`, "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(row => row.type === "cache-hook");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].mode).toBe("anthropic-breakpoints");
+    expect(rows[1]).toEqual({ type: "cache-hook", mode: "unchanged", route: "other", wait: "unsupported",
+      waitMs: expect.any(Number), at: expect.any(String), pluginVersion: version });
+    expect(JSON.stringify(rows)).not.toContain("SENTINEL");
+  });
+
   test("a view line holding a private-use icon keeps the main request's breakpoints through pi-ai's glyph codec", async () => {
     const host = await open();
     // Nerd-font icons from OMP and Tern titles reach the view verbatim. pi-ai sends each one as a token and
