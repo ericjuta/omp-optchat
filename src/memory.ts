@@ -7,6 +7,8 @@ import { nodeKey, type Kind, type Message, Store, type TreeNode, type ViewSnapsh
 export type CompactionRetry = "head" | "length" | "marker" | "user";
 
 export interface CompactionRequest {
+  /** Local measurements only, for a whole (not paged) first merge. */
+  mergeSample?: { sourceBytes: number; level: number; limitBytes: number };
   context: string;
   instruction: string;
   feedback: ReadonlyArray<{ reply: string; instruction: string }>;
@@ -348,6 +350,7 @@ const LEAF_LABEL = /^(?:user|talk|tool|echo|note|work|finding|decision)s?(?:\s*\
 
 /** What compact() needs to know about the node it summarizes. */
 interface NodeInfo {
+  mergeSample?: CompactionRequest["mergeSample"];
   node: "leaf" | "merge";
   /** Set on a leaf's final line only: the line then opens with this kind, made by code. */
   kind?: Kind;
@@ -1382,7 +1385,11 @@ export class Memory {
     const leaf = (body: string): string =>
       `Compaction: ${task} into one line of at most ${this.nodeBytes} bytes\n${this.ruler()}\n${RULER}\n${details}<input>\n${body}\n</input>`;
 
-    if (utf8Bytes(input) <= this.pageBytes) return this.compact(context, leaf(input), own, signal, final);
+    const sourceBytes = utf8Bytes(input);
+    if (sourceBytes <= this.pageBytes) {
+      if (part.l > 0) final.mergeSample = { sourceBytes, level: part.l, limitBytes: this.nodeBytes };
+      return this.compact(context, leaf(input), own, signal, final);
+    }
 
     // Pages are exact UTF-8 slices of the input; only bounded partial summaries
     // are retained, never the page strings themselves.
@@ -1533,7 +1540,9 @@ export class Memory {
     for (let attempt = 0; attempt < this.tries; attempt++) {
       if (this.stopped || signal.aborted) return undefined;
       const meta: CompactionRequest["meta"] = { node: info.node, attempt: attempt + 1, retry };
-      const reply = (await this.callCompressor({ context, instruction, feedback, meta }, signal)).trim();
+      const request: CompactionRequest = { context, instruction, feedback, meta };
+      if (attempt === 0 && info.mergeSample) request.mergeSample = info.mergeSample;
+      const reply = (await this.callCompressor(request, signal)).trim();
       if (this.stopped || signal.aborted) return undefined;
       if (!reply) throw new Error("Compactor returned an empty summary");
       const head = replyHead(reply, own);

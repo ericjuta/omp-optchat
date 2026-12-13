@@ -195,9 +195,11 @@ describe("compressor rows: what each call was", () => {
     await seed(host);
     const finished = Date.now();
 
+    expect(seen.map(row => row.mergeSample)).toContainEqual({ sourceBytes: 75, level: 2, limitBytes: 64, replyBytes: 199 });
     const retried = seen.filter((row) => row.retry !== null);
     expect(retried).toHaveLength(1);
     const row = retried[0]!;
+    expect(row.mergeSample).toBeUndefined();
     expect(row).toMatchObject({ type: "compressor", node: "merge", attempt: 2, retry: "length", stopReason: "stop", error: null });
     expect(isIso(row.at)).toBe(true);
     expect(Date.parse(row.at)).toBeGreaterThanOrEqual(started);

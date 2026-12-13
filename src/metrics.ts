@@ -24,6 +24,8 @@ export interface CompressorUsage {
 	readonly node: CompactionRequest["meta"]["node"];
 	/** 1-based attempt within one `compact()` call: the first is 1, each retry adds one. */
 	readonly attempt: number;
+	/** Whole first merges only. Reply size excludes surrounding whitespace. */
+	readonly mergeSample?: NonNullable<CompactionRequest["mergeSample"]> & { replyBytes: number };
 	/** Why this attempt is a retry (the previous attempt's defect); null on the first attempt. */
 	readonly retry: CompactionRequest["meta"]["retry"];
 	/** Time spent waiting before the request was sent: admission and the cache lease, summed over provider attempts. */

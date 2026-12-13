@@ -32,10 +32,10 @@ When history still fits the model's context, OptChat costs more than plain OMP f
 - OMP **18.10.3 or newer**, Bun, and Linux. CI checks every push and runs a weekly check against the latest published OMP SDK.
 - An authenticated model for the main chat and an authenticated compressor model. Compression uses OMP's `@smol` role by default. Choose a competent, inexpensive model explicitly if that role is unsuitable.
 
-Install the current release, **0.18.0**:
+Install the current release, **0.19.0**:
 
 ```sh
-omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.18.0'
+omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.19.0'
 PI_OPENAI_STATEFUL=0 omp
 ```
 
@@ -471,6 +471,7 @@ With default settings:
 #### Compressor cost record
 
 Each completed compressor call appends one line to `metrics.jsonl` in the store directory. The file is append-only with mode 0600. Writes are best effort: a failed write produces a warning but never stops the chat. Every newly written row carries `pluginVersion`, the loaded package version shown by `/optchat status`, or `"unknown"` if the package metadata is unavailable. An older row without this field cannot identify its writer’s version.
+For a whole merge on its first attempt, `mergeSample` records the source size, tree level, byte limit and trimmed reply size when the provider returns a nonempty text summary with a normal stop and no refusal or tool call. Sizes are UTF-8 bytes. A missing sample is not a successful fit. Run `python3 scripts/merge-predictor.py PATH/metrics.jsonl ...` on one file per active store to screen v0.19.0 Terra merges. The report tests whether inputs of at least 825 bytes identify oversized replies. It does not measure savings.
 
 A compressor row has `type: "compressor"` and these fields:
 

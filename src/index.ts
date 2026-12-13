@@ -1239,6 +1239,10 @@ class OptChat {
 	/** Metric-only: counts and timing of one completed compressor call; never its content. */
 	private observeUsage(model: Model, reply: AssistantMessage, request: CompactionRequest, totalMs: number, waitMs: number): void {
 		const total = reply.usage.cost.total;
+		const sample = request.mergeSample;
+		const measurable = sample && reply.stopReason === "stop" && !isProviderRefusal(reply)
+			&& !reply.content.some(part => part.type === "toolCall");
+		const replyBytes = measurable ? Buffer.byteLength(this.summaryText(reply).trim()) : 0;
 		this.record({
 			type: "compressor",
 			at: new Date().toISOString(),
@@ -1249,6 +1253,7 @@ class OptChat {
 			cacheWrite: reply.usage.cacheWrite,
 			node: request.meta.node,
 			attempt: request.meta.attempt,
+			...(sample && replyBytes ? { mergeSample: { sourceBytes: sample.sourceBytes, level: sample.level, limitBytes: sample.limitBytes, replyBytes } } : {}),
 			retry: request.meta.retry,
 			waitMs: Math.round(waitMs),
 			latencyMs: Math.max(0, Math.round(totalMs - waitMs)),

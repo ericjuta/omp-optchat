@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 — 2026-12-13
+
+- Record input and reply byte counts, tree level and byte limit for eligible first merge attempts. These local measurements contain no chat text. They do not change the compression target, retries or stored summaries.
 
 - Handle OMP 19.6 audio and video blocks as not-stored labels instead of treating them as images.
 
