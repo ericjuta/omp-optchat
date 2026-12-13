@@ -113,6 +113,14 @@ function summary(group: Usage) {
 	};
 }
 
+// A custom delivery can interrupt a tool loop. Do not equate it with a prompt after idle.
+function recentStarts() {
+	return (["user", "custom"] as const).flatMap(boundary =>
+		(["stop", "toolUse", "other"] as const).map(previousStop => ({
+			boundary, previousStop, usage: usage(), warmToZero: 0,
+		})));
+}
+
 function byRoute() {
 	return { "codex-lb": usage(), other: usage(), unknown: usage() };
 }
@@ -202,6 +210,7 @@ export async function economics(options: EconomicsOptions) {
 	const aux = byRoute(), journal = usage(), journalRoutes = byRoute();
 	const gates = JUDGMENT_GATES.map(gate => ({ gate, metrics: judgments(), session: usage() }));
 	const starts = { user: 0, custom: 0 };
+	const recent = recentStarts();
 	const seen = new Set<string>();
 	const forks = { duplicates: 0, missingId: 0 };
 	let childFiles = 0;
@@ -209,6 +218,8 @@ export async function economics(options: EconomicsOptions) {
 		const child = await stat(`${dirname(file)}.jsonl`).then(info => info.isFile(), () => false);
 		if (child) childFiles++;
 		let phase = unanchored;
+		let startKind: "user" | "custom" | null = null;
+		let last: { time: number; model: string; stop: "stop" | "toolUse" | "other"; warm: boolean } | undefined;
 		await scan(file, skipped.session, row => {
 			const message = row.type === "message" && object(row.message) ? row.message : undefined;
 			const boundary = message?.role === "user" ? "user" :
@@ -219,8 +230,19 @@ export async function economics(options: EconomicsOptions) {
 			const included = inWindow(time, skipped.session);
 			// Rebuild local phase even for inherited entries. Never count an inherited request twice.
 			const current = phase;
-			if (boundary) phase = included ? first : unanchored;
-			else if (assistant && phase === first) phase = continuation;
+			const previous = last;
+			if (boundary) {
+				phase = included ? first : unanchored;
+				startKind = boundary;
+			} else if (assistant && message) {
+				if (phase === first) phase = continuation;
+				// Save only metadata. Advance across inherited and out-of-window rows before deduplication.
+				last = message.provider === "codex-lb" && typeof message.model === "string" && message.model.trim() ? {
+					time, model: message.model,
+					stop: message.stopReason === "stop" || message.stopReason === "toolUse" ? message.stopReason : "other",
+					warm: object(message.usage) && (count(message.usage.cacheRead) ?? 0) > 0,
+				} : undefined;
+			}
 			if (!included) return;
 			if (typeof row.id === "string" && row.id) {
 				const key = `${time}:${row.id}`;
@@ -230,6 +252,13 @@ export async function economics(options: EconomicsOptions) {
 			if (boundary) { starts[boundary]++; return; }
 			if (assistant && message) {
 				const provider = route(message.provider);
+				if (!child && current === first && previous && last && previous.model === last.model &&
+					time >= previous.time && time - previous.time <= 300_000) {
+					const group = recent.find(g => g.boundary === startKind && g.previousStop === previous.stop)!;
+					const before = group.usage.zeroReadPrompts;
+					observe(group.usage, message);
+					if (previous.warm && group.usage.zeroReadPrompts > before) group.warmToZero++;
+				}
 				for (const group of [main, mainRoutes[provider], current[provider], (child ? children : topLevel)[provider]]) observe(group, message);
 				return;
 			}
@@ -307,6 +336,7 @@ export async function economics(options: EconomicsOptions) {
 		inputs: { sessionFiles: files.sessions.length, childFiles, metricFiles: files.metrics.length }, skipped, forks,
 		main: { ...summary(main), byProvider: split(mainRoutes), topLevel: split(topLevel), children: split(children) },
 		turns: {
+			recentCodexLbRootStarts: recent.map(({ usage, ...labels }) => ({ ...labels, ...summary(usage) })),
 			starts, first: split(first), continuation: split(continuation), unanchored: split(unanchored),
 			windowPerStart: {
 				main: perTurn(main), compressor: compressor.calls ? perTurn(compressor) : null,
@@ -328,6 +358,7 @@ export async function economics(options: EconomicsOptions) {
 			"Totals include main requests, compressor attempts and one judgment source. Other auxiliary usage is separate. Unobserved lanes have unknown coverage.",
 			"Judgment batches lack provider and cache fields. Journal coverage may differ. Do not add the two sources.",
 			"Per-start figures divide window totals by user and custom starts, not matched turns. No savings or billing inference.",
+			"Recent codex-lb root starts follow the same model by 0–300 s in one journal; stop reason is not proof of idle state or chaining.",
 			"Cache read share uses input + cacheRead + cacheWrite on complete nonempty prompts, not provider hit probability.",
 		],
 	};

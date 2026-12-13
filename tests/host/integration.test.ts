@@ -133,6 +133,12 @@ const CASE_TITLES = {
   "malformed-positive": "malformed positive activation fails closed within startup",
   "malformed-optout": "malformed optout activation fails closed within startup",
   "malformed-config": "nonactivation validation fails closed within startup",
+  "warmturn-tool-off": "warmturn-tool-off: Codex websocket in-turn tool control",
+  "warmturn-tool-on": "warmturn-tool-on: Codex websocket in-turn tool control",
+  "warmturn-user-off": "warmturn-user-off: Codex websocket cache identity across idle boundary",
+  "warmturn-user-on": "warmturn-user-on: Codex websocket cache identity across idle boundary",
+  "warmturn-custom-off": "warmturn-custom-off: Codex websocket cache identity across idle boundary",
+  "warmturn-custom-on": "warmturn-custom-on: Codex websocket cache identity across idle boundary",
   "background-report": "an idle background report starts a raw turn and enters the next turn's view",
   "background-report-cold": "a cold idle background report gets OptChat instructions before its view and runs",
   "aside": "an unflagged mid-run aside stays raw under the same view without new compression",
@@ -224,6 +230,7 @@ async function runIsolated(name: CaseName): Promise<void> {
     const result = JSON.parse(line.slice(RESULT_MARK.length)) as { case?: unknown; ok?: unknown };
     assert.equal(result.case, name, report);
     assert.equal(result.ok, true, report);
+    if (name.startsWith("warmturn-")) console.log(line);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     if (child) await child.exited;
@@ -975,6 +982,7 @@ function anthropicProvider(origin: string): (pi: ExtensionAPI) => void {
 }
 
 interface HostOptions {
+  codexOrigin?: string;
   /** Injected through createOptChat; omitted means the module default. */
   settleTimeoutMs?: number;
   /** Merged over the defaults; numeric flags stay decimal strings. */
@@ -1119,6 +1127,12 @@ class Host {
           ...(options.compressorMaxTokens === undefined ? {} : { compressorMaxTokens: options.compressorMaxTokens }),
         }),
       ];
+      const origin = options.codexOrigin;
+      if (origin) factories.push(pi => pi.registerProvider("codex-lb", {
+        api: "openai-codex-responses", baseUrl: origin, apiKey: FIXTURE_API_KEY,
+        models: [{ id: CHAT_MODEL, name: CHAT_MODEL, reasoning: true, input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 16_384 }],
+      }));
       if (options.anthropic) factories.push(anthropicProvider(ctx.fixture.origin));
       const afterContext = options.afterContext;
       if (afterContext) {
@@ -1151,7 +1165,8 @@ class Host {
       for (const { name, config, sourceId } of loaded.runtime.pendingProviderRegistrations) {
         registry.registerProvider(name, config, sourceId);
       }
-      const model = options.anthropic ? registry.find(ANTHROPIC_PROVIDER, ANTHROPIC_CHAT) : registry.find(PROVIDER, CHAT_MODEL);
+      const model = origin ? registry.find("codex-lb", CHAT_MODEL)
+        : options.anthropic ? registry.find(ANTHROPIC_PROVIDER, ANTHROPIC_CHAT) : registry.find(PROVIDER, CHAT_MODEL);
       assert(model, "the fixture chat model must be registered");
       const { session } = await sdk.createAgentSession({
         cwd: ctx.cwd,
@@ -4088,6 +4103,114 @@ async function hostCompactionOpenTurn(ctx: CaseContext): Promise<Evidence> {
   });
 }
 
+/** Script only the three root exchanges. No real identities, provider traffic, or usage estimates. */
+async function warmTurn(ctx: CaseContext, enabled: boolean, boundary: "user" | "custom" | "tool"): Promise<Evidence> {
+  const { fixture } = ctx;
+  const channel = reportChannel(fixture);
+  const replies = ["ready", WARM_TALK, AFTER_TALK];
+  const sockets = new Set<unknown>();
+  const sessions: (string | null)[] = [];
+  const server = Bun.serve<{ affinity: string | null }>({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request, server) {
+      if (new URL(request.url).pathname === "/codex/responses" &&
+          server.upgrade(request, { data: { affinity: request.headers.get("session_id") } })) return;
+      return new Response(null, { status: 404 });
+    },
+    websocket: {
+      message(socket, raw) {
+        const body = object(JSON.parse(raw.toString()), "Codex frame");
+        const seq = sessions.length + 1;
+        const text = replies[seq - 1];
+        assert(text && body.type === "response.create" && body.model === CHAT_MODEL && Array.isArray(body.input), "unexpected Codex frame");
+        sockets.add(socket);
+        sessions.push(socket.data.affinity);
+        fixture.captures.push({ seq, model: CHAT_MODEL, body, at: performance.now(), compact: undefined });
+        fixture.changed();
+        const response = { id: `resp_${seq}`, model: CHAT_MODEL, status: "in_progress", output: [] };
+        const item = { id: `msg_${seq}`, type: "message", role: "assistant", content: [], status: "in_progress" };
+        const part = { type: "output_text", text, annotations: [] };
+        const done = { ...item, status: "completed", content: [part] };
+        const index = { item_id: item.id, output_index: 0, content_index: 0 };
+        const call = { id: "fc_probe", type: "function_call", call_id: "call_probe", name: "probe", arguments: "", status: "in_progress" };
+        const args = JSON.stringify({ label: "warm" });
+        const called = { ...call, arguments: args, status: "completed" };
+        const tool = boundary === "tool" && seq === 2;
+        const events = tool ? [
+          { type: "response.output_item.added", output_index: 0, item: call },
+          { type: "response.function_call_arguments.delta", item_id: call.id, output_index: 0, delta: args },
+          { type: "response.function_call_arguments.done", item_id: call.id, output_index: 0, arguments: args },
+          { type: "response.output_item.done", output_index: 0, item: called },
+        ] : [
+          { type: "response.output_item.added", output_index: 0, item },
+          { type: "response.content_part.added", ...index, part: { ...part, text: "" } },
+          { type: "response.output_text.delta", ...index, delta: text },
+          { type: "response.output_text.done", ...index, text },
+          { type: "response.content_part.done", ...index, part },
+          { type: "response.output_item.done", output_index: 0, item: done },
+        ];
+        for (const event of [
+          { type: "response.created", response }, ...events,
+          { type: "response.completed", response: { ...response, status: "completed", output: [tool ? called : done] } },
+        ]) socket.send(JSON.stringify(event));
+      },
+    },
+  });
+  try {
+    return await withHost(ctx, {
+      codexOrigin: `http://127.0.0.1:${server.port}`, capturePi: channel.capturePi,
+      flags: { "no-optchat": !enabled, "optchat-node-bytes": "512" },
+    }, async host => {
+      for (const text of ["seed", WARM_USER, ...(boundary === "user" ? [AFTER_USER] : [])]) {
+        expectCompleted(await bounded("warmturn prompt", host.prompt(text), STEP_MS, fixture.fatal), "warmturn");
+        await host.idle();
+      }
+      if (boundary === "custom") await deliverReport(host, fixture, channel);
+      const outcomes = host.events.flatMap(event => event.type === "message_end" && event.message.role === "assistant" ? [event.message.stopReason] : []);
+      assert.deepEqual(outcomes, ["stop", boundary === "tool" ? "toolUse" : "stop", "stop"]);
+      assert.equal(sessions.length, 3, "expected exactly three websocket frames");
+      assert.equal(host.runtimeErrors.length, 0);
+      const [, prior, next] = fixture.chat().map(capture => capture.body);
+      assert(prior && next && Array.isArray(prior.input) && Array.isArray(next.input));
+      const chained = typeof next.previous_response_id === "string";
+      const fullPair = !chained && !prior.previous_response_id;
+      const input = JSON.stringify(next.input);
+      assert(input.includes(boundary === "custom" ? REPORT : boundary === "tool" ? PROBE_RESULT : AFTER_USER), "boundary must reach wire");
+      assert.equal(JSON.stringify(prior.input).includes("<chat>"), enabled, "check the arm actually reached the wire");
+      if (chained) assert(next.previous_response_id === "resp_2", "chain must target the immediately preceding reply");
+      if (!chained && boundary !== "tool") assert(input.includes(WARM_TALK), "full replay retained prior answer");
+      const same = (a: unknown, b: unknown) => a == null || b == null ? null : JSON.stringify(a) === JSON.stringify(b);
+      const sameKey = (a: unknown, b: unknown) => typeof a === "string" && a.trim() && typeof b === "string" && b.trim() ? a === b : null;
+      const priorInput = JSON.stringify(prior.input);
+      const prefix = fullPair ? commonBytes(priorInput, input) : null;
+      // Measure the first unequal byte, not the length of a tokenized provider prefix.
+      const atClosingTag = prefix === null ? null : Buffer.from(priorInput).subarray(prefix).toString().startsWith("</chat>");
+      const evidence = {
+        sockets: sockets.size, chained, priorChained: Boolean(prior.previous_response_id),
+        keyEqual: sameKey(prior.prompt_cache_key, next.prompt_cache_key), sessionEqual: sameKey(sessions[1], sessions[2]),
+        instructionsEqual: same(prior.instructions, next.instructions), toolsEqual: same(prior.tools, next.tools),
+        inputPrefixBytes: prefix, atClosingTag,
+      };
+      if (enabled && boundary !== "tool") assert.equal(atClosingTag, true, "only the tail of the old view should change");
+      if (boundary === "tool" || !enabled) assert(chained, "unchanged history must remain chainable");
+      assert.equal(evidence.keyEqual, true, "cache identity drifted or absent");
+      assert.equal(evidence.sessionEqual, true, "session affinity drifted or absent");
+      assert.equal(evidence.instructionsEqual, true, "instructions drifted or absent");
+      assert.equal(evidence.toolsEqual, true, "tool definitions drifted or absent");
+      return evidence;
+    });
+  } finally {
+    await server.stop(true);
+  }
+}
+
+function commonBytes(left: string, right: string): number {
+  const a = Buffer.from(left), b = Buffer.from(right);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return i;
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
@@ -4133,6 +4256,12 @@ const CASES: Record<CaseName, (ctx: CaseContext) => Promise<Evidence>> = {
   "malformed-positive": (ctx) => configurationRejected(ctx, { optchat: "invalid" }, "optchat"),
   "malformed-optout": (ctx) => configurationRejected(ctx, { "no-optchat": "invalid" }, "no-optchat"),
   "malformed-config": (ctx) => configurationRejected(ctx, { "optchat-jobs": "0" }, "optchat-jobs"),
+  "warmturn-tool-on": ctx => warmTurn(ctx, true, "tool"),
+  "warmturn-tool-off": ctx => warmTurn(ctx, false, "tool"),
+  "warmturn-user-off": ctx => warmTurn(ctx, false, "user"),
+  "warmturn-user-on": ctx => warmTurn(ctx, true, "user"),
+  "warmturn-custom-off": ctx => warmTurn(ctx, false, "custom"),
+  "warmturn-custom-on": ctx => warmTurn(ctx, true, "custom"),
   "background-report": backgroundReport,
   "background-report-cold": backgroundReportCold,
   "aside": asideMessage,

@@ -605,7 +605,7 @@ This avoids exposing tools that the host hides. OMP's public tool inventory is n
 
 OMP's public provider hooks carry no request identity, and side requests share them. Provider retries or advisors can report a response without a matching request event. The plugin therefore tracks only compressor requests as in-flight cache writers. Main requests can wait for those writers but are not tracked themselves. They still use the provider's normal cache.
 
-Use the [offline census](plans/cache-economics.md) to compare cache reads, request timing, foreground waits and reported main, compressor and judgment costs. It cannot assign background costs to individual successful turns. The [cache-aware compaction screen](evals/cache/README.md) lost visible facts in a synthetic replay. Production compaction is unchanged.
+Use the [offline census](plans/cache-economics.md) to compare cache reads, request timing, foreground waits and reported main, compressor and judgment costs. It cannot assign background costs to individual successful turns. The [returning-user replay](plans/warmturn.md) shows when OMP sends a full Codex WebSocket request instead of a delta. A full request does not prove a cache miss. The [cache-aware compaction screen](evals/cache/README.md) lost visible facts in a synthetic replay. Production compaction is unchanged.
 
 Compressor callbacks are directly correlated. An abandoned tracked writer has a 20-second fail-open bound. A foreground request stops waiting after a one-second timer without releasing the writer. This can duplicate prefix writes. It does not bound provider latency or the separate summary wait.
 

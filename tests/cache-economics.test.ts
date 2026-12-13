@@ -132,3 +132,24 @@ test("CLI stdout and stderr are aggregate-only even for arbitrary labels and mis
 	expect(fail.stderr.toString()).toContain("Usage:");
 	expect(fail.stderr.toString()).not.toContain(secret);
 }));
+
+test("recent root starts distinguish terminal replies and tool loops without exporting journal labels", () => fixture(async root => {
+	const previous = { ...main, timestamp: "2026-12-09T23:55:00Z", message: { ...main.message, stopReason: "stop" } };
+	const cold = { ...main, id: "cold", message: { ...main.message, stopReason: "toolUse", usage: { ...tokens, cacheRead: 0 } } };
+	const custom = { type: "custom_message", id: "report", timestamp: since };
+	const empty = { ...cold, id: "empty", message: { ...cold.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+	const path = join(root, "parent");
+	await mkdir(path);
+	await writeFile(`${path}.jsonl`, lines(previous, user, cold, journal));
+	await writeFile(join(path, "child.jsonl"), lines(previous, user, cold, custom, main));
+	await writeFile(join(root, "sibling.jsonl"), lines(previous, user, cold, { ...custom, id: "fork" }, { ...main, id: "hit" },
+		{ ...user, id: "question" }, empty, { ...user, id: "switch" }, { ...main, id: "changed", message: { ...main.message, model: "different" } },
+		{ ...user, id: "late" }, { ...main, id: "gap", message: { ...main.message, model: "different" }, timestamp: "2026-12-10T00:05:01Z" }));
+	const report = await economics({ since, until, sessions: [root], metrics: [] });
+	const rows = report.turns.recentCodexLbRootStarts;
+	expect(rows.reduce((total, row) => total + row.calls, 0)).toBe(3);
+	expect(rows.find(r => r.boundary === "user" && r.previousStop === "stop")).toMatchObject({ calls: 1, zeroReadPrompts: 1, warmToZero: 1 });
+	expect(rows.find(r => r.boundary === "custom" && r.previousStop === "toolUse")).toMatchObject({ calls: 1, cacheReadShare: 0.8 });
+	expect(rows.find(r => r.boundary === "user" && r.previousStop === "other")).toMatchObject({ calls: 1, completePrompts: 0, warmToZero: 0 });
+	expect(JSON.stringify(report)).not.toContain(secret);
+}));
