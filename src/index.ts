@@ -307,7 +307,7 @@ function isImageMime(value: string): value is ImageMimeType {
 
 /** Text in content order; each image becomes its label and, once durable, its attachment at the source index. */
 function contentOf(
-	content: string | readonly (TextContent | ImageContent)[],
+	content: string | readonly (TextContent | ImageContent | { type: "audio" | "video" })[],
 	image: ImageSaver,
 ): { text: string; images: ImageAttachment[] } {
 	if (typeof content === "string") return { text: content, images: [] };
@@ -315,6 +315,8 @@ function contentOf(
 	const text = content
 		.map((part, index) => {
 			if (part.type === "text") return part.text;
+			// OMP 19.6 added media blocks. Never send non-images to the image saver, even with a misleading MIME.
+			if (part.type !== "image") return part.type === "audio" ? "[audio not stored]" : "[video not stored]";
 			const label: ImageLabel =
 				images.length < MAX_IMAGES ? image(part, index) : { text: "[image not stored: more than 32 images]" };
 			if (label.attachment) images.push(label.attachment);

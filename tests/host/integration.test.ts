@@ -4114,7 +4114,7 @@ async function warmTurn(ctx: CaseContext, enabled: boolean, boundary: "user" | "
     hostname: "127.0.0.1", port: 0,
     fetch(request, server) {
       if (new URL(request.url).pathname === "/codex/responses" &&
-          server.upgrade(request, { data: { affinity: request.headers.get("session_id") } })) return;
+          server.upgrade(request, { data: { affinity: request.headers.get("session-id") ?? request.headers.get("session_id") } })) return;
       return new Response(null, { status: 404 });
     },
     websocket: {
@@ -4170,8 +4170,8 @@ async function warmTurn(ctx: CaseContext, enabled: boolean, boundary: "user" | "
       assert.deepEqual(outcomes, ["stop", boundary === "tool" ? "toolUse" : "stop", "stop"]);
       assert.equal(sessions.length, 3, "expected exactly three websocket frames");
       assert.equal(host.runtimeErrors.length, 0);
-      const [, prior, next] = fixture.chat().map(capture => capture.body);
-      assert(prior && next && Array.isArray(prior.input) && Array.isArray(next.input));
+      const [seed, prior, next] = fixture.chat().map(capture => capture.body);
+      assert(seed && prior && next && Array.isArray(prior.input) && Array.isArray(next.input));
       const chained = typeof next.previous_response_id === "string";
       const fullPair = !chained && !prior.previous_response_id;
       const input = JSON.stringify(next.input);
@@ -4185,17 +4185,36 @@ async function warmTurn(ctx: CaseContext, enabled: boolean, boundary: "user" | "
       const prefix = fullPair ? commonBytes(priorInput, input) : null;
       // Measure the first unequal byte, not the length of a tokenized provider prefix.
       const atClosingTag = prefix === null ? null : Buffer.from(priorInput).subarray(prefix).toString().startsWith("</chat>");
+      // OMP 19.6 moves instructions to leading developer items. A delta omits them entirely.
+      const instructions = (body: WireObject) => {
+        if (typeof body.instructions === "string" && body.instructions) return body.instructions;
+        if (!Array.isArray(body.input)) return null;
+        const head = [];
+        for (const item of body.input) {
+          if (!item || typeof item !== "object" || Array.isArray(item) || item.role !== "developer") break;
+          head.push(item);
+        }
+        return head.length && JSON.stringify(head[0]).includes("model.base_instructions") ? head : null;
+      };
+      assert(instructions(seed), "expected initial instructions");
+      const reminderBeforeView = (value: string) => value.indexOf("<system-reminder>") >= 0 &&
+        value.indexOf("<system-reminder>") < value.lastIndexOf("<chat>");
+      const addedReminder = prefix === null ? null : !reminderBeforeView(priorInput) && reminderBeforeView(input);
       const evidence = {
         sockets: sockets.size, chained, priorChained: Boolean(prior.previous_response_id),
         keyEqual: sameKey(prior.prompt_cache_key, next.prompt_cache_key), sessionEqual: sameKey(sessions[1], sessions[2]),
-        instructionsEqual: same(prior.instructions, next.instructions), toolsEqual: same(prior.tools, next.tools),
-        inputPrefixBytes: prefix, atClosingTag,
+        instructionsEqual: same(instructions(prior), instructions(next)), toolsEqual: same(prior.tools, next.tools),
+        inputPrefixBytes: prefix, atClosingTag, addedReminder,
       };
-      if (enabled && boundary !== "tool") assert.equal(atClosingTag, true, "only the tail of the old view should change");
+      if (enabled && boundary === "user") assert.equal(atClosingTag, true, "only the tail of the old view should change");
+      if (enabled && boundary === "custom") {
+        assert(atClosingTag || addedReminder, "expected appended view or the host reminder before it");
+      }
       if (boundary === "tool" || !enabled) assert(chained, "unchanged history must remain chainable");
       assert.equal(evidence.keyEqual, true, "cache identity drifted or absent");
       assert.equal(evidence.sessionEqual, true, "session affinity drifted or absent");
-      assert.equal(evidence.instructionsEqual, true, "instructions drifted or absent");
+      if (fullPair || evidence.instructionsEqual !== null) assert.equal(evidence.instructionsEqual, true, "instructions drifted or absent");
+      if (chained && !prior.previous_response_id) assert(instructions(prior), "full predecessor lacks instructions");
       assert.equal(evidence.toolsEqual, true, "tool definitions drifted or absent");
       return evidence;
     });

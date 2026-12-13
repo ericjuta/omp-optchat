@@ -11,7 +11,7 @@ Budget: $0. No live generations, provider probes, settings changes or account se
 
 ## Results and decision, 2026-12-13
 
-**Keep production unchanged.** The paired test isolates an effect on WebSocket chaining, not the cause of upstream cache misses. Do not force `previous_response_id` across a changed view: a delta would assume that the provider already holds the new history.
+**Keep production cache behavior unchanged.** The paired test isolates an effect on WebSocket chaining, not the cause of upstream cache misses. Do not force `previous_response_id` across a changed view: a delta would assume that the provider already holds the new history.
 
 The protocol is in `e0e44bc`. Run `bun test tests/warmturn.test.ts tests/cache-economics.test.ts` for the long view and census controls. Run `bun test tests/host/integration.test.ts -t warmturn` twice for the isolated real-host replay. The host uses an in-memory session, the Codex Responses adapter and a loopback WebSocket, **not** the deployed load balancer. It sends synthetic inputs and receives scripted replies. Each arm starts fresh. Only counts, comparisons and byte offsets leave the fixture.
 
@@ -38,4 +38,10 @@ There were also one excluded user and three excluded custom prompts. **There is 
 
 Read-only LB cross-check: match successful WebSocket requests on exact model, input plus cached input, output and completion time within 1.5 s of the logged timestamp. Reject ambiguous matches; reuse the same observation only when it is also the next pair's predecessor. Of 49 distinct assistant events, 48 matched, all with equal cached-token counts and at most 93 ms absolute time difference. The missing predecessor had empty usage. All 24 complete pairs retained the logged account and session, including all 20 warm-to-zero transitions. The actual forwarded cache key and upstream cache locality were not logged. Current LB source preserves explicit keys on the normal path; its deployment does not cover these 20 transitions. Do not infer historical wire behavior from current source.
 
-No production patch, routing change or paid trial. A separate approved live comparison would need matched terminal turns, real cache usage, failures, latency, retention, answer quality and billing coverage. None of those benefits can be inferred from these scripted responses or the historical data.
+No production cache patch, routing change or paid trial. A separate approved live comparison would need matched terminal turns, real cache usage, failures, latency, retention, answer quality and billing coverage. None of those benefits can be inferred from these scripted responses or the historical data.
+
+## SDK compatibility follow-up
+
+CI discovered that OMP 19.6.0 added audio and video to user and tool-result blocks. A regression fixture reproduced non-image content reaching the image saver. The compatibility fix keeps only not-stored labels for these blocks during text extraction. It does not change the cache policy.
+
+On 19.6.0, the session header uses a hyphen, not an underscore. Base instructions travel in leading developer items, not the top-level field. The test compares them on full frames and reports unknown when a delta omits them. The six loopback cases reproduced the same full-versus-chained split. The new user input first differed at the old closing tag; the custom frame differed earlier because OMP placed its reminder before the view. Do not generalize the pinned SDK's byte offset or reminder layout to other hosts.

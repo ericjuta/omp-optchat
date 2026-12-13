@@ -565,7 +565,7 @@ A marker compaction costs no model call. Set `compaction.thresholdTokens` to abo
 
 ### Other host boundaries
 
-Images that reach OMP as `ImageContent` undergo PNG, JPEG, or WebP validation and are stored by digest. This includes user, assistant, tool-result, and report messages. Audio, video, and original files are not archived because OMP 18.9.0 exposes no ingress for them.
+Images that reach OMP as `ImageContent` undergo PNG, JPEG, or WebP validation and are stored by digest. This includes user, assistant, tool-result, and report messages. OptChat does not archive audio, video or original files. For OMP 19.6 audio and video blocks, memory records a not-stored label instead of the media, source path or preview.
 
 After successful writer replay and snapshot validation, OptChat garbage-collects unreferenced image blobs and abandoned image/view staging files. Referenced blobs remain verified on read. Cleanup failures produce warnings without blocking the store.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Handle OMP 19.6 audio and video blocks as not-stored labels instead of treating them as images.
+
 - Foreground cache coordination now waits up to one second for a matching compressor writer. Writer protection remains 20 seconds. New `cache-hook` metrics distinguish timeouts from uncontended requests without recording prompt text. Shorter waits can cost additional cache writes; savings are unproved.
 
 ## 0.18.0 — 2026-12-12

@@ -417,3 +417,19 @@ describe("durable tool-result association through createOptChat", () => {
     await zoom(reopened, source, outputs[0]);
   });
 });
+
+test("OMP 19.6 audio and video are labels, never image blobs, paths or preview data", async () => {
+  const host = await open();
+  // The pinned host predates both block types. Even a misleading MIME must not enter the image saver.
+  const audio = { type: "audio", mimeType: "image/png", data: PNG, sourcePath: "private-audio" };
+  const video = { type: "video", mimeType: "video/mp4", videoId: "private-video", sourcePath: "private-path", preview: IMAGE };
+  const content = [audio, { type: "text", text: "note" }, video];
+  const messages = await record(host, [
+    { ...host.user(""), content } as unknown as HostMessage,
+    { ...host.toolResult("tool", "read", ""), content: [...content, IMAGE] } as unknown as HostMessage,
+  ]);
+  const label = "[audio not stored]\nnote\n[video not stored]";
+  expect(messages.map(m => m.text)).toEqual([label, `${label}\n[image]`]);
+  expect(messages[0]?.metadata).toBeUndefined();
+  expect(messages[1]?.metadata?.images).toEqual([imageMetadata(3)]);
+});
