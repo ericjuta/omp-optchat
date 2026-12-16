@@ -32,10 +32,10 @@ When history still fits the model's context, OptChat costs more than plain OMP f
 - OMP **18.10.3 or newer**, Bun, and Linux. CI checks every push and runs a weekly check against the latest published OMP SDK.
 - An authenticated model for the main chat and an authenticated compressor model. Compression uses OMP's `@smol` role by default. Choose a competent, inexpensive model explicitly if that role is unsuitable.
 
-Install the current release, **0.19.0**:
+Install the current release, **0.19.1**:
 
 ```sh
-omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.19.0'
+omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.19.1'
 PI_OPENAI_STATEFUL=0 omp
 ```
 

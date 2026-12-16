@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.1 — 2026-12-16
 
 - Fixed `turn-missing` after Auto-Learn on OMP 19.7. Private capture requests and their tool calls no longer leave OptChat waiting for a message that never appears in the main chat. No settings change or history reset is needed.
 
