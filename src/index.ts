@@ -1782,22 +1782,25 @@ class OptChat {
 		}
 	}
 
-	/**
-	 * A side turn (/btw, recap) sends a snapshot of the session plus host-authored agent messages. The
-	 * session never persists those, so an unlogged tail made only of them, absent from the branch, is a
-	 * side turn. A user-attributed message, even one that mimics a recap, is always this chat's input.
-	 */
+	/** A side request uses a snapshot of the session, but its own messages never enter the branch. */
 	private isSideTurn(messages: AgentMessage[], ctx: ExtensionContext): boolean {
 		const tail = messages.slice(this.unloggedStart(messages));
-		if (tail.length === 0) return false;
-		const agentAuthored = tail.every(
+		const first = tail[0];
+		if (!first) return false;
+		// OMP 19.7 shares this hook with Auto-Learn's private agent, but not its agent_end.
+		// Every tool iteration replays the same nudge. Never open a main turn on it.
+		const capture = first.role === "custom" && first.customType === "autolearn-nudge" &&
+			first.attribution === "agent" && first.display === false &&
+			tail.every((message, index) => index === 0 || message.role === "assistant" || message.role === "toolResult");
+		const recap = tail.every(
 			(message) => (message.role === "developer" || message.role === "user") && message.attribution === "agent",
 		);
-		if (!agentAuthored) return false;
-		const persisted = new Set(
-			ctx.sessionManager.getBranch().flatMap((entry) => ("message" in entry ? [keyOf(entry.message)] : [])),
-		);
-		return tail.every((message) => !persisted.has(keyOf(message)));
+		if (!capture && !recap) return false;
+		const keys = new Set(tail.map(keyOf));
+		return !ctx.sessionManager.getBranch().some((entry) => {
+			const message = branchEntryMessage(entry);
+			return message !== undefined && keys.has(keyOf(message));
+		});
 	}
 
 	/**

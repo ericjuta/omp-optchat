@@ -570,7 +570,7 @@ Images that reach OMP as `ImageContent` undergo PNG, JPEG, or WebP validation an
 
 After successful writer replay and snapshot validation, OptChat garbage-collects unreferenced image blobs and abandoned image/view staging files. Referenced blobs remain verified on read. Cleanup failures produce warnings without blocking the store.
 
-OMP side turns, such as idle recaps and `/btw`, pass through unchanged. OptChat recognizes them as host-authored, agent-attributed messages absent from the session branch. They never open, reuse, or corrupt a main turn. OMP 18.9.0 has no typed request purpose. A future host-authored side-turn shape could therefore require a matching update.
+OMP side turns, such as idle recaps and `/btw`, pass through unchanged. OptChat recognizes them as host-authored, agent-attributed messages absent from the session branch. This also covers OMP 19.7’s private Auto-Learn capture, from the hidden `autolearn-nudge` through its tool calls and results. You can keep `autolearn.autoContinue` enabled. These requests neither open a main turn nor enter its log. OMP 18.9.0 has no typed request purpose. A future host-authored side-turn shape could therefore require a matching update.
 
 Permanent storage uses fsync, not automatic Git commits. Backups remain the operator's responsibility.
 

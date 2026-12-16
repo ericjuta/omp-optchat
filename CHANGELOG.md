@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed `turn-missing` after Auto-Learn on OMP 19.7. Private capture requests and their tool calls no longer leave OptChat waiting for a message that never appears in the main chat. No settings change or history reset is needed.
+
 ## 0.19.0 — 2026-12-13
 
 - Record input and reply byte counts, tree level and byte limit for eligible first merge attempts. These local measurements contain no chat text. They do not change the compression target, retries or stored summaries.
