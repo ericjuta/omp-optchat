@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { risk825Instruction } from "../evals/compressor/risk825.ts";
 import { adaptiveMergeInstruction, mergeDensity } from "../evals/compressor/density.ts";
 import { examples } from "../evals/compressor/density-examples.ts";
 import { compactNode, nodesBefore, type Snapshot } from "../evals/compressor/lib.ts";
@@ -92,4 +93,23 @@ test("quoted delimiters cannot inject guidance; leaves, partials and unexpected 
     instruction.slice(0, -1),
     instruction.replace("\necho:", "\ntool: another child\necho:"),
   ]) expect(adaptiveMergeInstruction({ meta, instruction: other })).toBe(other);
+});
+
+
+test("825-byte candidate changes only the measured first merge, not retries or quoted instructions", async () => {
+  const estimate = "(about 70 words), the length of this ruler:";
+  const left = `user: ${"日".repeat(130)}`;
+  for (const size of [824, 825, 826]) {
+    const right = `echo: ${estimate}`.padEnd(size - utf8Bytes(left) - 1, "x");
+    const [first, retry] = await requestsFor(left, right);
+    expect(first!.mergeSample).toEqual({ sourceBytes: size, level: 1, limitBytes: 512 });
+    const variant = risk825Instruction(first!);
+    expect(variant !== first!.instruction).toBe(size >= 825);
+    expect(variant.split("\n").slice(2)).toEqual(first!.instruction.split("\n").slice(2));
+    expect(risk825Instruction({ ...retry!, mergeSample: first!.mergeSample! })).toBe(retry!.instruction);
+    const { mergeSample, ...unmeasured } = first!;
+    expect(risk825Instruction(unmeasured)).toBe(first!.instruction);
+    expect(risk825Instruction({ ...first!, mergeSample: { ...mergeSample!, limitBytes: 256 } })).toBe(first!.instruction);
+    expect(risk825Instruction({ ...first!, meta: { ...first!.meta, node: "leaf" } })).toBe(first!.instruction);
+  }
 });
