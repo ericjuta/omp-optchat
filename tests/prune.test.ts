@@ -387,7 +387,20 @@ describe("prune admission and removal", () => {
     try {
       expect((await child.call({ cmd: "open", dir: path })).ok).toBe(true);
       backdate(path);
-      expect((await findStores(agent))[0]?.live).toBe(true);
+      const original = stores.probeStoreLease;
+      const statuses: string[] = [];
+      const probe = spyOn(stores, "probeStoreLease").mockImplementation(async (fd) => {
+        const status = await original(fd);
+        statuses.push(status);
+        return status;
+      });
+      try {
+        const listing = await findStores(agent);
+        if (listing[0]?.live !== true) {
+          console.error("child writer listing", { platform: process.platform, entries: listing.length, statuses });
+        }
+        expect(listing[0]?.live).toBe(true);
+      } finally { probe.mockRestore(); }
       expect((await pruneStores(agent, { ...deletion, keep: path }))[0]?.kept).toBe("current");
       expect((await pruneStores(agent, deletion))[0]?.kept).toBe("live");
       const moved = `${path}.${stamp}`;
