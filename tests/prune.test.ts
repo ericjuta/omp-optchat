@@ -380,6 +380,24 @@ describe("prune admission and removal", () => {
     expect(contents(path)).toContain("keep this history");
   });
 
+  test.skipIf(process.platform !== "linux")("a live lease is never unknown, even when its reset beats the connection", async () => {
+    const path = await seed(join(makeAgent(), "optchat"));
+    const child = await writer();
+    const fd = fs.openSync(path, "r");
+    try {
+      expect((await child.call({ cmd: "open", dir: path })).ok).toBe(true);
+      const seen = new Set<string>();
+      // The listener's reset won this race in 1 to 13 of 100 probes.
+      for (let i = 0; i < 500; i++) seen.add(await stores.probeStoreLease(fd));
+      expect([...seen]).toEqual(["held"]);
+      expect((await child.call({ cmd: "close" })).ok).toBe(true);
+      expect(await stores.probeStoreLease(fd)).toBe("free");
+    } finally {
+      fs.closeSync(fd);
+      await child.stop();
+    }
+  }, 20_000);
+
   test("real child writer is live through a move, can append after prune, and releases on close", async () => {
     const agent = makeAgent();
     const path = await seed(join(agent, "optchat"));

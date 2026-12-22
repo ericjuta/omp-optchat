@@ -534,6 +534,8 @@ export async function probeStoreLease(rootFd: number): Promise<"held" | "free" |
     socket.connect({ path: `\0omp-optchat-${key}` });
     return await result.promise;
   } catch (error) {
+    // The listener destroys each connection at once, so the reset can arrive before "connect". Only a listener resets.
+    if (hasCode(error, "ECONNRESET")) return "held";
     return hasCode(error, "ECONNREFUSED") ? "free" : "unknown";
   } finally {
     clearTimeout(timer);
