@@ -51,7 +51,8 @@ async function requestsFor(left: string, right: string) {
   const final = await compactNode({ Memory } as Snapshot, store, nodesBefore(store, 2),
     { l: 1, i: 0, start: 0, end: 2 }, async request => {
       requests.push(request);
-      return requests.length === 1 ? "a".repeat(513) : "a".repeat(512);
+      // One byte over the largest accepted reply, so the loop retries once.
+      return requests.length === 1 ? "a".repeat(545) : "a".repeat(512);
     }, new AbortController().signal);
   expect(final).toBe("a".repeat(512));
   expect(requests.map(request => request.meta.retry)).toEqual([null, "length"]);
