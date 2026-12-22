@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, utf8Bytes, utf8Prefix, type CompactionRequest, type MemoryOptions, type Summarize } from "../src/memory.ts";
+import { CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, RESCUE_CALLS, utf8Bytes, utf8Prefix, type CompactionRequest, type MemoryOptions, type StandIn, type Summarize } from "../src/memory.ts";
 import { Store, nodeKey, type Kind } from "../src/store.ts";
 import { holdTimers } from "./helpers/held-timer.ts";
 
@@ -1448,6 +1448,324 @@ test("three provider failures pause appends and wake one probe, then restore the
   expect(model.open()).toHaveLength(3);
   expect(memory.readiness().capacity).toBe(3);
   expect(reports).toHaveLength(1);
+});
+
+describe("a stand-in model during a compressor outage", () => {
+  /** A stand-in that asks for admission before its one request, as the host's does. */
+  const via = (model: Model): StandIn => (request, signal, admit) =>
+    admit() ? model.summarize(request, signal) : Promise.reject(new Error("not admitted"));
+  /** `count` long messages behind a compressor that fails its first call, paused, with nobody waiting. */
+  async function outage(count: number, standIn: Model, options: MemoryOptions = {}) {
+    const store = await openStore();
+    const model = new Model();
+    const clock = new BackoffClock();
+    const reports: string[] = [];
+    const memory = memoryFor(store, model, {
+      nodeBytes: 16, jobs: 8, backoffClock: clock, backoffRandom: () => 1,
+      report: (message) => reports.push(message), rescue: () => via(standIn), ...options,
+    });
+    for (let i = 0; i < count; i++) memory.append("user", `[m${i}] a long user message`);
+    await until(() => model.open().length === Math.min(count, 8), "the first compressor calls");
+    for (const call of model.open()) call.reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => memory.status().pending === 0, "the pause");
+    return { store, model, clock, reports, memory };
+  }
+
+  test("only a waiting turn uses it, only for leaves; the compressor then recovers as usual", async () => {
+    const standIn = new Model({ auto: () => leafReply("r") });
+    const { store, model, clock, memory } = await outage(10, standIn);
+    await flush();
+    expect(standIn.calls).toHaveLength(0);
+
+    expect(await memory.settle()).toBe(true);
+    expect(standIn.calls).toHaveLength(10);
+    expect(standIn.calls.every((call) => call.request.meta.node === "leaf")).toBe(true);
+    expect(standIn.peak).toBeLessThanOrEqual(8);
+    expect(memory.status().rescueCalls).toBe(10);
+    expect(memory.render()).not.toContain(PLACEHOLDER);
+    // Its answers say nothing about the compressor: merges stay queued until the pause ends and one probe runs.
+    expect(memory.readiness().capacity).toBe(0);
+    expect(model.calls).toHaveLength(8);
+    clock.advance(120_000);
+    await until(() => model.calls.length === 9, "the recovery probe");
+    await flush();
+    expect(model.open()).toHaveLength(1);
+    expect(model.open()[0]!.request.meta.node).toBe("merge");
+    expect([...store.nodes.values()].every((node) => node.l === 0)).toBe(true);
+  });
+
+  test("a pause that ends while the turn waits does not lose the probe", async () => {
+    const standIn = new Model();
+    const { model, clock, memory } = await outage(2, standIn);
+    const waiting = track(memory.settle());
+    await until(() => standIn.open().length === 2, "the stand-in calls");
+    clock.advance(120_000);
+    await flush();
+    // The waiting turn keeps its working model instead of probing the failing one.
+    expect(model.calls).toHaveLength(2);
+    for (const call of standIn.open()) call.resolve(leafReply("r"));
+    await until(() => waiting.done, "the settled turn");
+    expect(waiting.value).toBe(true);
+    await until(() => model.open().length === 1, "the probe, without another append");
+  });
+
+  test("a call the compressor still has in flight is waited for, then stood in for", async () => {
+    const store = await openStore();
+    const model = new Model();
+    const standIn = new Model({ auto: () => leafReply("r") });
+    const memory = memoryFor(store, model, {
+      nodeBytes: 16, jobs: 2, backoffClock: new BackoffClock(), report: () => {}, rescue: () => via(standIn),
+    });
+    memory.append("user", "[m0] a long user message");
+    memory.append("user", "[m1] a long user message");
+    const waiting = track(memory.settle());
+    await until(() => model.open().length === 2, "both compressor calls");
+    model.take("[m0]").reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => standIn.calls.length === 1, "the first stand-in call");
+    await flush();
+    expect(waiting.done).toBe(false);
+    model.take("[m1]").reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => waiting.done, "the settled turn");
+    expect(waiting.value).toBe(true);
+    expect(standIn.calls).toHaveLength(2);
+  });
+
+  test("one wait sends at most its cap; the next wait gets a new one", async () => {
+    const standIn = new Model({ auto: () => leafReply("r") });
+    const { memory } = await outage(RESCUE_CALLS + 5, standIn);
+    expect(await memory.settle()).toBe(false);
+    expect(standIn.calls).toHaveLength(RESCUE_CALLS);
+    expect(memory.readiness()).toMatchObject({ state: "provider-unavailable", missingLeaves: 5 });
+    expect(await memory.settle()).toBe(true);
+    expect(standIn.calls).toHaveLength(RESCUE_CALLS + 5);
+  });
+
+  test("a stand-in that fails too ends the wait after a few calls and saves nothing", async () => {
+    const standIn = new Model();
+    const { store, reports, memory } = await outage(20, standIn);
+    const waiting = track(memory.settle());
+    for (let round = 0; round < 50 && !waiting.done; round++) {
+      for (const call of standIn.open()) call.reject(new CompressorRefusedError());
+      await flush();
+    }
+    expect(waiting.value).toBe(false);
+    expect(standIn.calls.length).toBeLessThanOrEqual(12);
+    expect(store.nodes.size).toBe(0);
+    expect(reports.filter((report) => report.includes("stand-in summaries stopped"))).toHaveLength(1);
+  });
+
+  test("a wait that ends keeps the replies already paid for and sends no more", async () => {
+    const standIn = new Model();
+    const { store, memory } = await outage(12, standIn);
+    const stop = new AbortController();
+    const waiting = memory.settle(stop.signal);
+    await until(() => standIn.open().length === 8, "a full set of stand-in calls");
+    stop.abort();
+    expect(await waiting).toBe(false);
+    // An over-long reply would normally be retried; without a waiting turn that leaf goes back to the compressor.
+    const [first, ...rest] = standIn.open();
+    first!.resolve("x".repeat(40));
+    for (const call of rest) call.resolve(leafReply("r"));
+    await until(() => memory.status().pending === 0, "the running calls");
+    expect(standIn.calls).toHaveLength(8);
+    expect(store.nodes.size).toBe(7);
+  });
+
+  test("every request is charged to the wait that sent it, and none is admitted once that wait is over", async () => {
+    const admits: Array<() => boolean> = [];
+    const { memory } = await outage(1, new Model(), {
+      rescue: () => (_request, signal, admit) => {
+        admits.push(admit);
+        const { promise, reject } = Promise.withResolvers<string>();
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    });
+    const stop = new AbortController();
+    const first = memory.settle(stop.signal);
+    await until(() => admits.length === 1, "the stand-in call");
+    expect(Array.from({ length: RESCUE_CALLS + 1 }, () => admits[0]!())).toEqual([...Array<boolean>(RESCUE_CALLS).fill(true), false]);
+    expect(memory.status().rescueCalls).toBe(RESCUE_CALLS);
+    stop.abort();
+    await first;
+    expect(admits[0]!()).toBe(false);
+    // A newer wait does not revive a call of the ended one.
+    void memory.settle();
+    expect(admits[0]!()).toBe(false);
+    expect(memory.status().rescueCalls).toBe(RESCUE_CALLS);
+  });
+
+  test("replies it never gets right leave the message for the compressor, not a permanent excerpt", async () => {
+    const standIn = new Model({ auto: () => "user: said it" });
+    const store = await openStore();
+    const model = new Model();
+    const clock = new BackoffClock();
+    const memory = memoryFor(store, model, {
+      nodeBytes: 32, jobs: 1, backoffClock: clock, backoffRandom: () => 1, report: () => {}, rescue: () => via(standIn),
+    });
+    memory.append("talk", "[m0] a long answer from the assistant");
+    await until(() => model.open().length === 1, "the first compressor call");
+    model.open()[0]!.reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => memory.status().pending === 0, "the pause");
+    expect(await memory.settle()).toBe(false);
+    expect(standIn.calls.length).toBeLessThanOrEqual(RESCUE_CALLS);
+    expect(store.nodes.size).toBe(0);
+    expect(memory.status()).toMatchObject({ extractive: 0, rescuedLeaves: 0 });
+    clock.advance(120_000);
+    await until(() => model.open().length === 1, "the probe");
+    model.open()[0]!.resolve("talk: a real summary");
+    await until(() => store.nodes.has(nodeKey(0, 0)), "the compressor's summary");
+    expect(store.nodes.get(nodeKey(0, 0))!.text).toBe("talk: a real summary");
+  });
+
+  test("a store that cannot be written ends the wait instead of relaunching the leaf forever", async () => {
+    for (const rescue of [() => via(new Model({ auto: () => leafReply("r") })), () => undefined]) {
+      const { store, memory } = await outage(1, new Model(), { rescue });
+      memory.append("user", "hi");
+      let writes = 0;
+      const save = spyOn(store, "saveNode").mockImplementation(() => {
+        // Without a bound, a relaunch loop would starve the timers that end this test.
+        if (++writes > 50) throw new Error("relaunched forever");
+        throw new Error("disk full");
+      });
+      try {
+        expect(await memory.settle()).toBe(false);
+        expect(writes).toBeLessThanOrEqual(2);
+      } finally {
+        save.mockRestore();
+      }
+    }
+  });
+
+  test("a compressor that recovers during the wait works beside a stand-in call that is still running", async () => {
+    const standIn = new Model();
+    const { model, clock, memory } = await outage(24, standIn);
+    clock.advance(120_000);
+    await until(() => model.open().length === 1, "the probe");
+    const waiting = track(memory.settle());
+    await until(() => standIn.open().length === 7, "stand-in calls beside the probe");
+    model.open()[0]!.resolve(leafReply("s"));
+    await until(() => memory.readiness().capacity > 0, "the reopened compressor");
+    for (const call of standIn.open().slice(1)) call.resolve(leafReply("r"));
+    await until(() => model.open().length > 0, "compressor calls beside the slow stand-in call");
+    expect(standIn.open()).toHaveLength(1);
+    for (let round = 0; round < 100 && !waiting.done; round++) {
+      for (const call of [...model.open(), ...standIn.open()]) call.resolve(leafReply("s"));
+      await flush();
+    }
+    expect(waiting.value).toBe(true);
+    expect(standIn.calls).toHaveLength(7);
+  });
+
+  test("a large message survives a shortening retry when it uses the whole allowance", async () => {
+    let calls = 0;
+    const standIn = new Model({ auto: () => (++calls === 3 ? "x".repeat(40) : "part") });
+    const store = await openStore();
+    const model = new Model();
+    const memory = memoryFor(store, model, {
+      nodeBytes: 16, pageBytes: 100, jobs: 1, backoffClock: new BackoffClock(), report: () => {}, rescue: () => via(standIn),
+    });
+    // 29 pages, one reduction and room for two retries: exactly one allowance.
+    memory.append("user", "x".repeat(100 * (RESCUE_CALLS - 3) - utf8Bytes("user: ")));
+    await until(() => model.open().length === 1, "the first compressor call");
+    model.open()[0]!.reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => memory.status().pending === 0, "the pause");
+    expect(await memory.settle()).toBe(true);
+    expect(standIn.calls).toHaveLength(RESCUE_CALLS - 1);
+  });
+
+  test("late failures of an ended wait do not use up the next one", async () => {
+    const standIn = new Model();
+    const healthy = new Model({ auto: () => leafReply("r") });
+    let current = standIn;
+    const { memory } = await outage(20, standIn, { rescue: () => via(current) });
+    const stop = new AbortController();
+    const first = memory.settle(stop.signal);
+    await until(() => standIn.open().length === 8, "calls of the first wait");
+    stop.abort();
+    expect(await first).toBe(false);
+    current = healthy;
+    const second = track(memory.settle());
+    for (const call of standIn.open()) call.reject(new Error("deadline"));
+    await until(() => second.done, "the second wait");
+    expect(second.value).toBe(true);
+    expect(healthy.calls).toHaveLength(20);
+  });
+
+  test("messages of several pages finish some leaves per wait instead of splitting the calls and saving none", async () => {
+    const standIn = new Model({ auto: () => "part" });
+    const store = await openStore();
+    const model = new Model();
+    const memory = memoryFor(store, model, {
+      nodeBytes: 16, pageBytes: 100, jobs: 8, backoffClock: new BackoffClock(), report: () => {}, rescue: () => via(standIn),
+    });
+    // Four pages and one reduction each: 8 leaves need 40 calls, more than one wait may send.
+    for (let i = 0; i < 8; i++) memory.append("user", `[m${i}]`.padEnd(390, "x"));
+    await until(() => model.open().length === 8, "the first compressor calls");
+    for (const call of model.open()) call.reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => memory.status().pending === 0, "the pause");
+    expect(await memory.settle()).toBe(false);
+    expect(standIn.calls).toHaveLength(30);
+    expect(memory.readiness().missingLeaves).toBe(2);
+    expect(await memory.settle()).toBe(true);
+    expect(standIn.calls).toHaveLength(40);
+  });
+
+  test("a message that needs more calls than one wait has is not started, and the rest are still written", async () => {
+    const standIn = new Model({ auto: () => "part" });
+    const store = await openStore();
+    const model = new Model();
+    const memory = memoryFor(store, model, {
+      nodeBytes: 16, pageBytes: 100, jobs: 8, backoffClock: new BackoffClock(), report: () => {}, rescue: () => via(standIn),
+    });
+    memory.append("user", "x".repeat(100 * RESCUE_CALLS));
+    memory.append("user", "[m1] a long user message");
+    await until(() => model.open().length === 2, "the first compressor calls");
+    for (const call of model.open()) call.reject(new CompressorProviderError("HTTP 503", 503));
+    await until(() => memory.status().pending === 0, "the pause");
+    expect(await memory.settle()).toBe(false);
+    expect(standIn.calls).toHaveLength(1);
+    expect(memory.readiness().missingLeaves).toBe(1);
+  });
+
+  test("a message short enough to keep needs no call, so neither the cap nor a missing stand-in blocks it", async () => {
+    const standIn = new Model({ auto: () => leafReply("r") });
+    const { memory } = await outage(RESCUE_CALLS, standIn);
+    memory.append("user", "hi");
+    expect(await memory.settle()).toBe(true);
+    expect(standIn.calls).toHaveLength(RESCUE_CALLS);
+
+    const none = await outage(1, new Model(), { rescue: () => undefined });
+    none.memory.append("user", "hi");
+    expect(await none.memory.settle()).toBe(false);
+    expect(none.memory.readiness().missingLeaves).toBe(1);
+  });
+  test("no eligible stand-in: the wait ends at once, as before", async () => {
+    const standIn = new Model();
+    const { memory } = await outage(2, standIn, { rescue: () => undefined });
+    expect(await memory.settle()).toBe(false);
+    expect(standIn.calls).toHaveLength(0);
+  });
+});
+
+test("a summary may exceed the requested size by a sixteenth; a source kept word for word may not", async () => {
+  const store = await openStore();
+  const model = new Model();
+  const memory = memoryFor(store, model, { nodeBytes: 512, jobs: 1 });
+  const line = (bytes: number) => "user: ".padEnd(bytes, "x");
+  // 512 bytes with its kind label stays verbatim; one byte more asks the compressor.
+  memory.append("user", "y".repeat(512 - utf8Bytes("user: ")));
+  memory.append("user", "z".repeat(513 - utf8Bytes("user: ")));
+  await until(() => model.open().length === 1, "the longer message");
+  expect(model.open()[0]!.request.instruction).toContain("into one line of at most 512 bytes");
+  model.open()[0]!.resolve(line(545));
+  await until(() => model.open().length === 1 && model.calls.length === 2, "a retry above the tolerance");
+  const [feedback] = model.open()[0]!.request.feedback;
+  expect(feedback!.instruction).toContain("your line is 545 bytes, over the 512-byte limit");
+  model.open()[0]!.resolve(line(544));
+  await until(() => store.nodes.has(nodeKey(0, 1)), "the accepted summary");
+  expect(store.nodes.get(nodeKey(0, 1))!.size).toBe(544);
+  expect(store.nodes.get(nodeKey(0, 0))!.size).toBe(512);
 });
 
 test("provider recovery replay: another failure resets the ramp and stale replies earn no capacity", async () => {

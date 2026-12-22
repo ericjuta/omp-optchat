@@ -151,6 +151,20 @@ describe("/optchat status identity", () => {
 });
 
 describe("/optchat status cache observations", () => {
+  test("the command name is accepted in any letter case; other input is left alone", async () => {
+    const host = await openFakeHost(createOptChat(), { flags: { "no-optchat": true } });
+    try {
+      const rewrite = async (text: string) => (await host.fire("input", { text, source: "interactive" }))[0];
+      expect(await rewrite("/OptChat status")).toEqual({ text: "/optchat status" });
+      expect(await rewrite("/OPTCHAT")).toEqual({ text: "/optchat" });
+      expect(await rewrite("/Optchat import /Home/Notes.TXT\nsecond line")).toEqual({ text: "/optchat import /Home/Notes.TXT\nsecond line" });
+      for (const text of ["/optchat status", "/OptChatter status", "see /OptChat status", "/Other status", ""]) {
+        expect(await rewrite(text)).toBeUndefined();
+      }
+    } finally {
+      await host.close();
+    }
+  });
   test("both modes start unknown despite a supported selected main model", async () => {
     const host = await open();
     expect(host.ctx.model?.api).toBe("anthropic-messages");

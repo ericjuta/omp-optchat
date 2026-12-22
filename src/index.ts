@@ -5,6 +5,7 @@ import { requiresNativeTools } from "@oh-my-pi/pi-catalog/compat/tools";
 import {
 	completeSimple,
 	type AssistantMessage,
+	type FetchImpl,
 	type ImageContent,
 	type Judge,
 	type JudgmentResult,
@@ -15,6 +16,7 @@ import {
 	type Tool,
 	type UserMessage,
 } from "@oh-my-pi/pi-ai";
+import { transportFetch } from "@oh-my-pi/pi-ai/utils/transport-fetch";
 import type {
 	ContextEvent,
 	ContextEventResult,
@@ -66,7 +68,9 @@ import {
 } from "./metrics.js";
 import { captureWaitReports, captureWorkReports, type ArtifactPathSource, type CapturedWorkReport } from "./reports.js";
 import { parseCoordination, type ImageAttachment, type ImageMimeType, type MessageMetadata, type WorkMetadata } from "./archive.js";
-import { CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, type CompactionRequest, type Summarize } from "./memory.js";
+import {
+	CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, RESCUE_CALLS, type CompactionRequest, type StandIn, type Summarize,
+} from "./memory.js";
 import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, VIEW_DOC } from "./prompts.js";
 import { pruneStores, storeBytesLabel } from "./prune.js";
 import { nextArchivePath, Store, StoreLeaseConflictError, type Kind, type Message } from "./store.js";
@@ -872,6 +876,7 @@ class OptChat {
 				viewBytes: config.viewBytes,
 				jobs: config.jobs,
 				tries: config.tries,
+				rescue: this.outageFallback,
 				onReady: () => this.checkRecovery(memory),
 				report: (message) => this.notify(`OptChat compressor: ${message}`, "warning"),
 				// With the value-score gate off, the compressor is never asked for a hint.
@@ -1294,7 +1299,13 @@ class OptChat {
 					`OptChat: the compressor ${compressor.provider}/${compressor.id} refused a compaction; retrying it once with the main model ${main.provider}/${main.id}.`,
 					"warning",
 				);
-				reply = await this.mainFallbackReply(main, ctx, request, signal);
+				reply = await this.mainFallbackReply(main, ctx, request, signal, () => {
+					this.notify(
+						`OptChat: the main-model fallback ${main.provider}/${main.id} did not finish within ${MAIN_FALLBACK_DEADLINE_MS / 1000} s; committing an unsummarized stand-in.`,
+						"warning",
+					);
+					return new CompressorRefusedError();
+				});
 			}
 			// Still refused, or no distinct main model: Memory commits a source-derived stand-in for this node.
 			if (isProviderRefusal(reply)) throw new CompressorRefusedError();
@@ -1303,8 +1314,35 @@ class OptChat {
 	}
 
 	/**
-	 * The main-model fallback under one absolute wall deadline. The race is independent of the provider: an attempt
-	 * that ignores its signal cannot hold the node open. Deadline expiry is the terminal refusal; a cancelled parent
+	 * The main model as Memory's stand-in while the compressor's provider is down. A main model behind the same
+	 * provider is not one: it likely shares the outage. Memory bounds the calls; each turn that uses them says so.
+	 */
+	private readonly outageFallback = (): StandIn | undefined => {
+		const compressor = this.compressor;
+		const ctx = this.ctx;
+		const main = compressor && ctx ? this.mainFallback(compressor, ctx) : undefined;
+		if (!compressor || !ctx || !main || main.provider === compressor.provider) return undefined;
+		let announced = false;
+		return async (request, jobSignal, admit) => {
+			// Session changes and credential resets cancel it, as they cancel every compressor call.
+			const signal = AbortSignal.any([jobSignal, this.cacheFence.signal]);
+			if (!announced) {
+				announced = true;
+				this.notify(
+					`OptChat: the compressor ${compressor.provider}/${compressor.id} is unavailable; the main model ${main.provider}/${main.id} is writing the summaries this turn needs (at most ${RESCUE_CALLS} calls).`,
+					"warning",
+				);
+			}
+			const reply = await this.mainFallbackReply(main, ctx, request, signal, () =>
+				new Error(`${main.provider}/${main.id} did not finish within ${MAIN_FALLBACK_DEADLINE_MS / 1000} s`), admit);
+			if (isProviderRefusal(reply)) throw new CompressorRefusedError();
+			return this.summaryText(reply);
+		};
+	};
+
+	/**
+	 * A main-model fallback under one absolute wall deadline. The race is independent of the provider: an attempt
+	 * that ignores its signal cannot hold the node open. `lapsed` makes the deadline's error; a cancelled parent
 	 * stays a cancellation and never becomes a stand-in.
 	 */
 	private async mainFallbackReply(
@@ -1312,6 +1350,8 @@ class OptChat {
 		ctx: ExtensionContext,
 		request: CompactionRequest,
 		parent: AbortSignal,
+		lapsed: () => Error,
+		admitSend?: () => boolean,
 	): Promise<AssistantMessage> {
 		parent.throwIfAborted();
 		const lapse = new AbortController();
@@ -1325,17 +1365,13 @@ class OptChat {
 						reject(parent.reason);
 						return;
 					}
-					this.notify(
-						`OptChat: the main-model fallback ${main.provider}/${main.id} did not finish within ${MAIN_FALLBACK_DEADLINE_MS / 1000} s; committing an unsummarized stand-in.`,
-						"warning",
-					);
-					reject(new CompressorRefusedError());
+					reject(lapsed());
 				},
 				{ once: true },
 			);
 		});
 		try {
-			return await Promise.race([this.compressorReply(main, ctx, request, signal), stopped]);
+			return await Promise.race([this.compressorReply(main, ctx, request, signal, admitSend), stopped]);
 		} finally {
 			clearTimeout(timer);
 		}
@@ -1348,12 +1384,16 @@ class OptChat {
 		return requiresNativeTools(main) ? undefined : main;
 	}
 
-	/** One admitted provider attempt with `model`. Admission, cache coordination and metering are identical for every model. */
+	/**
+	 * One admitted provider attempt with `model`. Admission, cache coordination and metering are identical for every
+	 * model. `admitSend` has the last word right before each request, SDK retries included; false sends nothing.
+	 */
 	private async compressorReply(
 		model: Model,
 		ctx: ExtensionContext,
 		request: CompactionRequest,
 		signal: AbortSignal,
+		admitSend?: () => boolean,
 	): Promise<AssistantMessage> {
 		const messages: LlmMessage[] = [
 			{
@@ -1405,7 +1445,28 @@ class OptChat {
 		let sends = 0;
 		let retryAfterMs = 0;
 		let responseStatus: number | undefined;
-		const reply = await completeSimple(
+		// Provider clients retry below onPayload. For a gated call the first failed request or stream is the last one:
+		// Memory's allowance decides what to send next. Aborting ends the client's own retry loop at once.
+		const noRetry = new AbortController();
+		/** The model answered or a request failed, so a further request in this call is a retry. */
+		let answered = false;
+		const transport = admitSend && transportFetch(model, undefined);
+		const fetchOnce: FetchImpl | undefined = transport && Object.assign(
+			async (...args: Parameters<FetchImpl>) => {
+				if (answered) noRetry.abort();
+				noRetry.signal.throwIfAborted();
+				answered = true;
+				const response = await transport(...args);
+				// A successful side request, such as a token exchange, is not the model's answer: onResponse reports that.
+				answered = !response.ok;
+				if (answered) responseStatus = response.status;
+				return response;
+			},
+			// Carries pi-ai's mark of a finished transport, so it is used as it is and not wrapped again.
+			transport,
+		);
+		const notRetried = () => compressorFailure(model, responseStatus, "the request failed and is not retried", retryAfterMs);
+		let reply = await completeSimple(
 			model,
 			{
 				systemPrompt: this.beforeAgentStart(ctx.getSystemPrompt()).systemPrompt,
@@ -1415,7 +1476,8 @@ class OptChat {
 			},
 			{
 				apiKey: ctx.modelRegistry.resolver(model, ctx.sessionManager.getSessionId()),
-				signal,
+				signal: fetchOnce ? AbortSignal.any([signal, noRetry.signal]) : signal,
+				...(fetchOnce && { fetch: fetchOnce }),
 				// Full independent context, never the main session's response chain or mutable state.
 				statefulResponses: false,
 				maxTokens: this.policy.maxTokens,
@@ -1423,6 +1485,11 @@ class OptChat {
 				onPayload: async (payload, payloadModel, attemptSignal) => {
 					// Auth/provider retries must release their own previous attempt before waiting.
 					finish();
+					// After a 400, pi-ai may correct a parameter once; that is a new request. Any other repeat is not sent,
+					// and the failed attempt's status stays for the error.
+					if (admitSend && (sends > 1 || (sends === 1 && responseStatus !== 400))) noRetry.abort();
+					noRetry.signal.throwIfAborted();
+					answered = false;
 					retryAfterMs = 0;
 					responseStatus = undefined;
 					// An abandoned attempt (cancelled or lapsed) is never counted, admitted, leased, or sent.
@@ -1446,9 +1513,14 @@ class OptChat {
 						finish();
 						signal.throwIfAborted();
 					}
+					if (admitSend && !admitSend()) {
+						finish();
+						throw new Error("the turn that needed this summary stopped waiting");
+					}
 					return encoded;
 				},
 				onResponse: (response) => {
+					answered = true;
 					const ok = response.status >= 200 && response.status < 300;
 					retryAfterMs = retryAfterHeader(response.headers);
 					responseStatus = ok ? undefined : response.status;
@@ -1456,6 +1528,7 @@ class OptChat {
 				},
 			},
 		).catch((error: unknown) => {
+			if (noRetry.signal.aborted && !signal.aborted) throw notRetried();
 			if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
 			if (!admitted) throw new CompressorLocalError("compressor call was not admitted");
 			const status = wireObject(error) && typeof error.status === "number" ? error.status : responseStatus;
@@ -1465,7 +1538,11 @@ class OptChat {
 		}).finally(() => finish());
 		// A refused attempt was never sent: it is not a completed call and writes no metric line.
 		if (!admitted) throw new CompressorLocalError("compressor call was not admitted");
+		const stopped = noRetry.signal.aborted && !signal.aborted ? notRetried() : undefined;
+		// The row records the provider's failure, not the abort that kept it from being repeated.
+		if (stopped) reply = { ...reply, stopReason: "error", errorMessage: stopped.message };
 		this.observeUsage(model, reply, request, performance.now() - started, waitMs);
+		if (stopped) throw stopped;
 		if (reply.stopReason === "aborted") throw new DOMException(`${model.provider}/${model.id} request was aborted`, "AbortError");
 		if (reply.stopReason === "error" && !isProviderRefusal(reply)) {
 			throw compressorFailure(model, reply.errorStatus ?? responseStatus, reply.errorMessage, retryAfterMs);
@@ -1896,6 +1973,7 @@ class OptChat {
 			job.controller.abort();
 		}, IDLE_POLL_MS);
 		let settled: boolean;
+		const before = memory.status();
 		try {
 			settled = await memory.settle(job.controller.signal);
 		} finally {
@@ -1911,14 +1989,22 @@ class OptChat {
 			if (job.abandoned || ctx.isIdle()) return undefined;
 			if (this.state.kind !== "ready") throw new Refusal("memory-closed", "OptChat refused the request: memory is closed.");
 			const resend = tail.some((message) => message.role === "user");
+			const after = memory.status();
+			const written = after.rescuedLeaves - before.rescuedLeaves;
+			// Finished summaries are saved, so a resend gets a new allowance and a smaller backlog.
+			const advice = written > 0
+				? `The main model wrote ${written} summaries in place of the unavailable compressor; ${memory.readiness().missingLeaves} are still missing. Resend to continue.`
+				: after.rescueCalls > before.rescueCalls
+					? "The compressor provider is unavailable, and the main model did not finish any summary either. Check /optchat status before resending."
+					: undefined;
 			// A failed summary ends this wait without waiting for the next compressor attempt.
 			if (!job.controller.signal.aborted) {
 				throw new Refusal(
 					"summary-failed",
 					"OptChat: a memory summary failed, so nothing was sent. Your message is saved in the chat log, unanswered. " +
-						(memory.readiness().state === "provider-unavailable"
+						(advice ?? (memory.readiness().state === "provider-unavailable"
 							? "The compressor provider is unavailable. Check /optchat status before resending."
-							: "Check /optchat status for a local failure before resending."),
+							: "Check /optchat status for a local failure before resending.")),
 					resend,
 				);
 			}
@@ -1926,7 +2012,7 @@ class OptChat {
 				"settle-timeout",
 				`OptChat: the memory summaries were not ready after ${Math.round(this.settleTimeoutMs / 1000)} s, so nothing was sent. ` +
 					"Your message is saved in the chat log, unanswered. Compression continues in the background. " +
-					"Check /optchat status before resending.",
+					(advice ?? "Check /optchat status before resending."),
 				resend,
 			);
 		}
@@ -2485,6 +2571,7 @@ class OptChat {
 				`view: ${status.parts} lines, ${status.viewBytes} of ${this.config!.viewBytes} bytes`,
 				`compressor fallbacks: ${this.mainRetries} main-model retries; ${status.extractive} unsummarized stand-ins`,
 			);
+			if (status.rescueCalls > 0) lines.push(`main-model calls during compressor outages: ${status.rescueCalls}`);
 			const queue = this.memory.readiness();
 			const oldest = queue.oldestMissing === undefined ? "" : ` (oldest message ${queue.oldestMissing})`;
 			lines.push(`summaries: ${queue.state}; missing leaves: ${queue.missingLeaves}${oldest}; queued merges: ${queue.queuedMerges}; job limit: ${queue.capacity}/${this.config!.jobs}`);
@@ -2815,6 +2902,13 @@ export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) 
 				}
 				await chat.command(args, ctx);
 			},
+		});
+
+		// The host matches command names exactly. A phone keyboard's "/OptChat status" would go to the model as chat.
+		pi.on("input", (event) => {
+			const name = /^\/optchat(?=\s|$)/i.exec(event.text)?.[0];
+			if (name === undefined || name === "/optchat") return undefined;
+			return { text: `/optchat${event.text.slice(name.length)}` };
 		});
 
 		pi.on("session_start", async (_event, ctx) => {

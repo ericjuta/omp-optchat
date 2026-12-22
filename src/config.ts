@@ -107,7 +107,7 @@ export function registerFlags(api: FlagRegistrar): void {
   api.registerFlag("optchat-node-bytes", {
     type: "string",
     default: String(DEFAULTS.nodeBytes),
-    description: "Integer UTF-8 byte target for each summary (minimum: 64)",
+    description: "Integer UTF-8 byte target for each summary; a reply up to a sixteenth longer is accepted (minimum: 64)",
   });
   api.registerFlag("optchat-view-bytes", {
     type: "string",

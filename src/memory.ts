@@ -26,6 +26,12 @@ export type Summarize = (
 ) => Promise<string>;
 
 /**
+ * A model that writes summaries while the compressor's provider is down. It must call `admit` right before every
+ * provider request and send nothing when that is false: the wait is over, or its allowance is spent.
+ */
+export type StandIn = (request: CompactionRequest, signal: AbortSignal, admit: () => boolean) => Promise<string>;
+
+/**
  * The compressor refused every model eligible for one compaction, or no safe
  * candidate survived reserved-marker / false-speaker validation. The message carries no provider text.
  */
@@ -72,6 +78,11 @@ export interface MemoryOptions {
   hint?: (source: { kind: Kind; text: string }, signal: AbortSignal) => Promise<string | undefined>;
   /** Bound for one hint call, in milliseconds; default 2000. */
   hintTimeoutMs?: number;
+  /**
+   * Asked at the start of each `settle` for a model that can stand in while the compressor's provider is down.
+   * It writes only the leaves that wait needs, in at most RESCUE_CALLS calls. Undefined: the wait ends as before.
+   */
+  rescue?: () => StandIn | undefined;
   /** Monotonic milliseconds and wakeups for provider backoff. */
   backoffClock?: BackoffClock;
   /** A sample in [0, 1] for jitter; defaults to Math.random. */
@@ -183,6 +194,24 @@ interface Compactor {
 /** Level-0 nodes admitted but not yet built, at most this many, regardless of `jobs`. */
 const ADMISSION_WINDOW = 8;
 const MIN_PAGE_BYTES = 4;
+/** One wait's allowance of stand-in calls. A late failure is charged to the wait that sent the call, not to a newer one. */
+interface Wait {
+  readonly summarize: StandIn | undefined;
+  left: number;
+  /** Calls promised to running jobs and not sent yet. */
+  reserved: number;
+}
+
+/** A job that may use the stand-in: the wait that pays for it, and its own promised calls. */
+interface Rescue {
+  readonly wait: Wait;
+  promised: number;
+  /** It sent at least one request. */
+  sent: boolean;
+}
+
+/** Calls one waiting turn may send to the stand-in model while the compressor's provider is down, retries included. */
+export const RESCUE_CALLS = 32;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 120_000;
 const RETRY_AFTER_MAX_MS = 10 * 60_000;
@@ -528,7 +557,10 @@ function positive(value: number | undefined, fallback: number, name: string): nu
  * requests raise the limit in stages. Local failures still wait for an append.
  */
 export class Memory {
+  /** The size asked of the compressor, and the largest source kept word for word. */
   private readonly nodeBytes: number;
+  /** The size accepted from it: a sixteenth more, because most misses are by a few bytes and a rewrite costs a call. */
+  private readonly fitBytes: number;
   private readonly budget: number;
   private readonly target: number;
   private readonly compactionBudget: number;
@@ -544,6 +576,14 @@ export class Memory {
   private readonly onReady: MemoryOptions["onReady"];
   private readonly hint: MemoryOptions["hint"];
   private readonly hintTimeoutMs: number;
+  private readonly rescue: MemoryOptions["rescue"];
+  /** The latest `settle`. It is over once no waiter remains. */
+  private wait: Wait = { summarize: undefined, left: 0, reserved: 0 };
+  /** Requests sent to the stand-in, and leaves it completed, this process. */
+  private rescueCalls = 0;
+  private rescuedLeaves = 0;
+  /** Running jobs that use the stand-in, by signal. They never probe or reopen the compressor. */
+  private readonly rescues = new Map<AbortSignal, Rescue>();
   private readonly backoffClock: BackoffClock;
   private readonly backoffRandom: () => number;
   /** Present from the first provider failure until a successful probe. */
@@ -590,6 +630,7 @@ export class Memory {
     options: MemoryOptions = {},
   ) {
     this.nodeBytes = positive(options.nodeBytes, 512, "nodeBytes");
+    this.fitBytes = this.nodeBytes + Math.floor(this.nodeBytes / 16);
     this.budget = positive(options.viewBytes, 128_000, "viewBytes");
     this.target = Math.max(1, Math.floor(this.budget / 2));
     this.compactionBudget = positive(options.compactionViewBytes, 32_000, "compactionViewBytes");
@@ -598,7 +639,7 @@ export class Memory {
     if (this.pageBytes < MIN_PAGE_BYTES || this.pageBytes > MAX_PAGE_BYTES) {
       throw new RangeError(`pageBytes must be between ${MIN_PAGE_BYTES} and ${MAX_PAGE_BYTES}`);
     }
-    this.summaryLimit = Math.max(this.nodeBytes, this.pageBytes);
+    this.summaryLimit = Math.max(this.fitBytes, this.pageBytes);
     this.reduceBytes = 2 * this.summaryLimit + 1;
     this.jobs = positive(options.jobs, 8, "jobs");
     this.jobLimit = this.jobs;
@@ -607,6 +648,7 @@ export class Memory {
     this.onReady = options.onReady;
     this.hint = options.hint;
     this.hintTimeoutMs = positive(options.hintTimeoutMs, 2_000, "hintTimeoutMs");
+    this.rescue = options.rescue;
     this.backoffClock = options.backoffClock ?? BACKOFF_CLOCK;
     this.backoffRandom = options.backoffRandom ?? Math.random;
 
@@ -658,8 +700,9 @@ export class Memory {
   }
 
   /**
-   * Resolves true once every leaf is committed, or false on abort, provider
-   * pause, or when a failed branch cannot progress until the next append.
+   * Resolves true once every leaf is committed, or false on abort, a provider
+   * pause that no stand-in model can cover, or when a failed branch cannot
+   * progress until the next append.
    */
   settle(signal?: AbortSignal): Promise<boolean> {
     if (this.stopped || signal?.aborted) return Promise.resolve(false);
@@ -668,9 +711,13 @@ export class Memory {
       this.waiters.delete(finish);
       signal?.removeEventListener("abort", abort);
       resolve(value);
+      // While a stand-in served this wait, no probe ran: let one start now.
+      if (this.backoff) this.schedulePump();
     };
     const abort = () => finish(false);
     this.waiters.add(finish);
+    const summarize = this.rescue?.();
+    this.wait = { summarize, left: summarize ? RESCUE_CALLS : 0, reserved: 0 };
     signal?.addEventListener("abort", abort, { once: true });
     // Even the first synchronous dispatch must see the waiting turn.
     this.pump();
@@ -951,6 +998,8 @@ export class Memory {
     headRetries: number;
     lengthRetries: number;
     userRetries: number;
+    rescueCalls: number;
+    rescuedLeaves: number;
   } {
     return {
       messages: this.store.messages.length,
@@ -964,6 +1013,8 @@ export class Memory {
       headRetries: this.headRetries,
       lengthRetries: this.lengthRetries,
       userRetries: this.userRetries,
+      rescueCalls: this.rescueCalls,
+      rescuedLeaves: this.rescuedLeaves,
     };
   }
 
@@ -1194,24 +1245,60 @@ export class Memory {
     } else {
       this.clearBackoffWake();
     }
-    // Drain older in-flight jobs before the probe, even if the deadline has passed.
-    const cap = this.capacity(remaining);
-    while (this.busy.size < cap && this.queued.size > 0) {
-      const part = this.dequeue();
-      const key = nodeKey(part.l, part.i);
-      this.queued.delete(key);
-      if (!this.store.nodes.has(key) && !this.busy.has(key)) this.start(part, key);
+    if (this.backoff && this.waiters.size > 0) this.launchRescues(this.wait);
+    // A turn that the stand-in is serving does not also probe the failing provider.
+    if (!this.backoff || this.waiters.size === 0 || this.rescues.size === 0) {
+      // Drain older in-flight compressor jobs before the probe, even if the deadline has passed.
+      const cap = this.capacity(remaining);
+      while (this.busy.size < this.jobs && this.busy.size - this.rescues.size < cap && this.queued.size > 0) {
+        this.launch(this.dequeue());
+      }
     }
     if (this.waiters.size > 0) {
       // Let independent leaves finish after a local failure, but never wait on optional merges alone.
       if (this.builtLeaves === this.store.messages.length) this.wake(true);
-      else if (remaining > 0 || this.failedLeaves === this.unbuilt.size) this.wake(false);
+      else if (this.failedLeaves === this.unbuilt.size) this.wake(false);
+      else if (remaining > 0 && this.rescues.size === 0) {
+        // A leaf still in flight at the compressor may fail and come back for the stand-in.
+        const inFlight = this.unbuilt.size - this.failedLeaves - this.leaves.length;
+        if (this.wait.left === 0 || inFlight === 0) this.wake(false);
+      }
     }
   }
 
-  private start(part: ViewPart, key: string): void {
+  /**
+   * Starts the waiting turn's leaves during a provider pause. Each is promised the calls its pages need before it
+   * starts: partial summaries are not kept, so leaves that shared too few calls would all stop unfinished. A leaf
+   * that needs no call starts even without a stand-in.
+   */
+  private launchRescues(wait: Wait): void {
+    for (let at = 0; at < this.leaves.length && this.busy.size < this.jobs;) {
+      const part = this.leaves[at]!;
+      const message = this.store.messages[part.i]!;
+      const bytes = utf8Bytes(message.kind) + 2 + utf8Bytes(message.text);
+      // One call per page, one to reduce them, and room for two shortening retries: a stopped leaf wastes all its calls.
+      const promised = bytes <= this.nodeBytes ? 0 : bytes <= this.pageBytes ? 1 : Math.ceil(bytes / this.pageBytes) + 3;
+      if (promised > Math.max(0, wait.left - wait.reserved)) {
+        at++;
+        continue;
+      }
+      this.leaves.splice(at, 1);
+      this.launch(part, { wait, promised, sent: false });
+    }
+  }
+
+  private launch(part: ViewPart, rescue?: Rescue): void {
+    const key = nodeKey(part.l, part.i);
+    this.queued.delete(key);
+    if (!this.store.nodes.has(key) && !this.busy.has(key)) this.start(part, key, rescue);
+  }
+
+  private start(part: ViewPart, key: string, rescue: Rescue | undefined): void {
     const controller = new AbortController();
-    if (this.backoff) this.backoff.probe = controller.signal;
+    if (rescue) {
+      rescue.wait.reserved += rescue.promised;
+      this.rescues.set(controller.signal, rescue);
+    } else if (this.backoff) this.backoff.probe = controller.signal;
     // Defer build until job.done is published: providers may call close during
     // their synchronous preamble, and close must await their actual promise.
     const work = Promise.resolve().then(() => this.build(part, controller.signal));
@@ -1227,6 +1314,11 @@ export class Memory {
         // Release the slot and record the failure in one synchronous step, so no
         // append can observe the key as both busy and failed.
         this.busy.delete(key);
+        if (rescue) {
+          rescue.wait.reserved -= rescue.promised;
+          this.rescues.delete(controller.signal);
+          if (!failure && rescue.sent) this.rescuedLeaves++;
+        }
         if (failure && !this.stopped && !controller.signal.aborted) this.fail(part, failure.error);
         this.pump();
       }),
@@ -1281,7 +1373,44 @@ export class Memory {
     }
   }
 
+  /** A failed stand-in leaf halves what its wait may still send, so a stand-in that is down too stops soon. */
+  private chargeFailure(wait: Wait, error: unknown): void {
+    if (wait.left === 0) return;
+    wait.left = Math.floor(wait.left / 2);
+    if (wait.left === 0 && wait === this.wait && this.waiters.size > 0) {
+      this.notify(`OptChat stand-in summaries stopped for this turn: ${failureDetail(error)}`);
+    }
+  }
+
+  private async callRescuer(rescue: Rescue, request: CompactionRequest, signal: AbortSignal): Promise<string> {
+    const { wait } = rescue;
+    // A shortening retry was not promised: it may only use calls that no other running leaf needs.
+    const free = rescue.promised > 0 ? wait.left : wait.left - wait.reserved;
+    if (!wait.summarize || free <= 0 || wait !== this.wait || this.waiters.size === 0) throw RETRY_AFTER_BACKOFF;
+    if (rescue.promised > 0) {
+      rescue.promised--;
+      wait.reserved--;
+    }
+    wait.left--;
+    let sent = false;
+    return wait.summarize(request, signal, () => {
+      // Admission, a cache lease or a provider SDK's own retry can reach this long after the turn stopped waiting.
+      if (this.stopped || signal.aborted || wait !== this.wait || this.waiters.size === 0) return false;
+      // The first request was charged above; a further one may only use calls that no other running leaf needs.
+      if (sent) {
+        if (wait.left - wait.reserved <= 0) return false;
+        wait.left--;
+      }
+      sent = true;
+      rescue.sent = true;
+      this.rescueCalls++;
+      return true;
+    });
+  }
+
   private async callCompressor(request: CompactionRequest, signal: AbortSignal): Promise<string> {
+    const rescue = this.rescues.get(signal);
+    if (rescue) return this.callRescuer(rescue, request, signal);
     // A page or validation retry from an older job must not send during the
     // pause, or take the probe slot after the deadline. Retry the whole node.
     if (this.backoff && this.backoff.probe !== signal) throw RETRY_AFTER_BACKOFF;
@@ -1329,6 +1458,12 @@ export class Memory {
       try {
         summary = await this.summarizeLong(part, input, signal);
       } catch (error) {
+        const rescue = this.rescues.get(signal);
+        if (rescue && error !== RETRY_AFTER_BACKOFF && !this.stopped && !signal.aborted) {
+          // Nothing a stand-in does wrong is the compressor's failure: the leaf stays queued for either of them.
+          this.chargeFailure(rescue.wait, error);
+          throw RETRY_AFTER_BACKOFF;
+        }
         // Only a terminal compressor refusal becomes a stand-in.
         if (!(error instanceof CompressorRefusedError) || this.stopped || signal.aborted) throw error;
         summary = this.extractive(part, left, right);
@@ -1508,7 +1643,7 @@ export class Memory {
   }
 
   /**
-   * At most `tries` calls (five by default). A reply that is over-long or opens
+   * At most `tries` calls (five by default). A reply over `fitBytes` or one that opens
    * with a forbidden head (including one naming the task's own ids, `own`) is
    * retried with one bounded feedback turn. The first
    * clean fitting reply wins; otherwise the first fitting headed reply with its
@@ -1557,7 +1692,7 @@ export class Memory {
         if (!text) throw new Error("Compactor returned an empty summary");
       }
       const size = mark || falseUser || onlyHeads ? utf8Bytes(reply) : utf8Bytes(reply.slice(0, head)) + utf8Bytes(text);
-      const fits = size <= this.nodeBytes;
+      const fits = size <= this.fitBytes;
       // Bytes code adds in front of the model's own line (the kind label), which the model cannot see or spare.
       const added = mark || falseUser || onlyHeads ? 0 : Math.max(0, utf8Bytes(text) - utf8Bytes(reply.slice(head)));
       if (mark || falseUser) refused = true;

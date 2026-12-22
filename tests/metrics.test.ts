@@ -14,7 +14,7 @@ import { hostCompactionSummaryInTurn } from "../src/prompts.ts";
 import { appendMetric, METRICS_FILE, readCompressorSpend, readJudgmentSpend, type CompressorUsage } from "../src/metrics.ts";
 import { startCompressorServer, type CompressorServer } from "./helpers/compressor-server.ts";
 import { fakeJudge, noul } from "./helpers/fake-judge.ts";
-import { openFakeHost, type FakeHost, type HostMessage } from "./helpers/fake-host.ts";
+import { FAKE_MODEL, openFakeHost, type FakeHost, type HostMessage } from "./helpers/fake-host.ts";
 import { branchOf, compact } from "./helpers/host-compaction.ts";
 import { ALL_GATES_OFF, anthropicModel, Harness, hasNotice, RULE_ADDED, RULE_TEXT, SEED_TEXTS, SMALL_NODES, talk, until } from "./helpers/system1-chat.ts";
 
@@ -64,6 +64,8 @@ interface ChatOptions {
   replies?: readonly (string | Response)[];
   /** Runs before every compressor provider attempt; the attempt is sent when it settles true. */
   admit?: (model: string) => boolean | Promise<boolean>;
+  /** Tests whose compressor fails set this: a main model on another provider would be called in its place. */
+  mainModel?: object;
 }
 
 async function openChat(options: ChatOptions = {}): Promise<{ host: FakeHost; metrics: string; seen: CompressorUsage[]; compressor: CompressorServer }> {
@@ -76,7 +78,7 @@ async function openChat(options: ChatOptions = {}): Promise<{ host: FakeHost; me
     directory: join(root, "chat"),
     flags: { ...ALL_GATES_OFF, ...SMALL_NODES },
     model: compressor.model,
-    mainModel: anthropicModel(),
+    mainModel: options.mainModel ?? anthropicModel(),
     apiKey: "fixture-key",
   });
   hosts.push(host);
@@ -438,7 +440,7 @@ describe("request refusal rows", () => {
   });
   test("a summary failure after the host stopped the run is a cancellation, not a refusal", async () => {
     const upstream = Response.json({ error: { message: "Forbidden" } }, { status: 403, headers: { "Retry-After": "180" } });
-    const { host, metrics } = await openChat({ replies: [upstream] });
+    const { host, metrics } = await openChat({ replies: [upstream], mainModel: FAKE_MODEL });
     const transcript = await talk(host, [], "Never pass through this long history. ".repeat(8));
     await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
     // The host is idle: it cancelled the run before the 250 ms idle poll could see it.
@@ -457,7 +459,8 @@ describe("request refusal rows", () => {
     const upstream = Response.json({ error: { message: "Forbidden. " + "detail ".repeat(50) } }, {
       status: 403, headers: { "Retry-After": "180", "x-should-retry": "false" },
     });
-    const { host, metrics, compressor } = await openChat({ replies: [upstream] });
+    // The main model is behind the failing provider, so it does not stand in.
+    const { host, metrics, compressor } = await openChat({ replies: [upstream], mainModel: FAKE_MODEL });
     const seed = "Never pass through this long history. ".repeat(8);
     const transcript = await talk(host, [], seed);
     const pause = () => host.notices.find((notice) => notice.message.includes("compaction paused"))?.message;
@@ -477,6 +480,140 @@ describe("request refusal rows", () => {
     expect(await statusOf(host)).toContain("compressor: paused");
     expect(await statusOf(host)).toContain("provider-unavailable");
     expect(rowsOfType(metrics, "request-refusal")[0]?.readiness).toMatchObject({ state: "provider-unavailable", capacity: 0 });
+  });
+  test("a main model on another provider writes the waiting turn's summaries during a compressor outage", async () => {
+    const down = Response.json({ error: { message: "No available accounts" } }, { status: 403, headers: { "Retry-After": "180" } });
+    const main = await startCompressorServer();
+    servers.push(main);
+    const { host, metrics, compressor } = await openChat({
+      replies: [down], mainModel: { ...main.model, provider: "other", id: "main" },
+    });
+    const transcript = await talk(host, [], "A long message that needs a summary. ".repeat(8));
+    await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+    expect(main.bodies).toHaveLength(0);
+
+    const messages = [...transcript, host.user("Please answer this new prompt.")];
+    expect(JSON.stringify(await host.context(messages))).toContain("0+1|user: summary");
+    expect(host.aborts).toBe(0);
+    expect(rowsOfType(metrics, "request-refusal")).toEqual([]);
+    expect(compressor.bodies).toHaveLength(1);
+    expect(main.bodies).toHaveLength(1);
+    expect(rowsOfType(metrics, "compressor").at(-1)).toMatchObject({ model: "other/main", stopReason: "stop" });
+    const notices = host.notices.filter((notice) => notice.message.includes("is writing the summaries this turn needs"));
+    expect(notices.map((notice) => notice.message)).toEqual([
+      "OptChat: the compressor fake/compressor is unavailable; the main model other/main is writing the summaries this turn needs (at most 32 calls).",
+    ]);
+    expect(await statusOf(host)).toContain("main-model calls during compressor outages: 1");
+    // With no turn waiting, a new long message is left to the compressor.
+    await host.fire("agent_end", { messages: [...messages, host.assistant("A long answer. ".repeat(20))], willContinue: false });
+    await until(async () => (await statusOf(host)).includes("provider-unavailable"), "the unsummarized answer");
+    expect(main.bodies).toHaveLength(1);
+  });
+  test("a backlog above the main model's call cap refuses the turn, says how much is left, and finishes on the next send", async () => {
+    const down = Array.from({ length: 8 }, () =>
+      Response.json({ error: { message: "No available accounts" } }, { status: 403, headers: { "Retry-After": "180" } }));
+    const main = await startCompressorServer();
+    servers.push(main);
+    const { host } = await openChat({ replies: down, mainModel: { ...main.model, provider: "other", id: "main" } });
+    const request = host.user("Do a long task.");
+    await host.context([request]);
+    let transcript: HostMessage[] = [request, ...Array.from({ length: 35 }, (_, i) => host.assistant(`Long answer ${i}. `.repeat(20)))];
+    await host.fire("agent_end", { messages: transcript, willContinue: false });
+    await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+
+    const prompt = host.user("Please answer.");
+    expect(await host.context([...transcript, prompt])).toEqual({ messages: [] });
+    expect(main.bodies).toHaveLength(32);
+    const refusal = host.notices.find((notice) => notice.type === "error")?.message;
+    expect(refusal).toMatch(/The main model wrote 32 summaries in place of the unavailable compressor; \d+ are still missing\. Resend to continue\.$/);
+    transcript = [...transcript, prompt];
+    await host.fire("agent_end", { messages: transcript, willContinue: false });
+    expect(JSON.stringify(await host.context([...transcript, host.user("Please answer.")]))).toContain("Please answer.");
+    expect(host.aborts).toBe(1);
+  });
+  test("a main model that is down too gets a few requests, no SDK retries, and no claim that it wrote anything", async () => {
+    const main = await startCompressorServer(Array.from({ length: 100 }, () =>
+      Response.json({ error: { message: "Overloaded" } }, { status: 503 })));
+    servers.push(main);
+    const { host, metrics } = await openChat({
+      replies: Array.from({ length: 8 }, () => Response.json({ error: { message: "Forbidden" } }, { status: 403, headers: { "Retry-After": "180" } })),
+      mainModel: { ...main.model, provider: "other", id: "main" },
+    });
+    const request = host.user("Do a long task.");
+    await host.context([request]);
+    const transcript: HostMessage[] = [request, ...Array.from({ length: 12 }, (_, i) => host.assistant(`Long answer ${i}. `.repeat(20)))];
+    await host.fire("agent_end", { messages: transcript, willContinue: false });
+    await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+    expect(await host.context([...transcript, host.user("Please answer.")])).toEqual({ messages: [] });
+    expect(main.bodies.length).toBeGreaterThan(0);
+    expect(main.bodies.length).toBeLessThanOrEqual(12);
+    expect(await statusOf(host)).toContain(`main-model calls during compressor outages: ${main.bodies.length}`);
+    const refusal = host.notices.find((notice) => notice.type === "error")?.message;
+    expect(refusal).toContain("the main model did not finish any summary either");
+    expect(refusal).not.toContain("wrote");
+    const rows = rowsOfType(metrics, "compressor").filter((row) => row.model === "other/main");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row).toMatchObject({ stopReason: "error", error: expect.stringContaining("HTTP 503") });
+    expect(host.notices.some((notice) => notice.message.includes("stand-in summaries stopped for this turn: other/main request failed (HTTP 503)"))).toBe(true);
+  });
+  test("an Anthropic main model whose answer fails inside a 200 stream is not asked again by its client", async () => {
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+      fetch() {
+        requests++;
+        const error = JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } });
+        return new Response(`event: error\ndata: ${error}\n\n`, { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    try {
+      const { host } = await openChat({
+        replies: [Response.json({ error: { message: "Forbidden" } }, { status: 403, headers: { "Retry-After": "180" } })],
+        mainModel: { ...anthropicModel(), provider: "other", baseUrl: `http://127.0.0.1:${server.port}` },
+      });
+      const transcript = await talk(host, [], "A long message that needs a summary. ".repeat(8));
+      await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+      expect(await host.context([...transcript, host.user("Please answer.")])).toEqual({ messages: [] });
+      expect(requests).toBeGreaterThan(0);
+      expect(await statusOf(host)).toContain(`main-model calls during compressor outages: ${requests}`);
+      // One leaf, one request each time, and each failure halves the 32.
+      expect(requests).toBeLessThanOrEqual(6);
+    } finally {
+      await server.stop(true);
+    }
+  });
+  test("a session switch cancels main-model summaries in flight and sends no more", async () => {
+    const arrived = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+      fetch(request) {
+        requests++;
+        request.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+        arrived.resolve();
+        return new Promise<Response>(() => {});
+      },
+    });
+    try {
+      const { host, compressor } = await openChat({
+        settleTimeoutMs: 400,
+        replies: [Response.json({ error: { message: "Forbidden" } }, { status: 403, headers: { "Retry-After": "180" } })],
+      });
+      Object.assign(host.ctx, { model: { ...compressor.model, provider: "other", id: "main", baseUrl: `http://127.0.0.1:${server.port}/v1` } });
+      const transcript = await talk(host, [], "A long message that needs a summary. ".repeat(8));
+      await until(() => host.notices.some((notice) => notice.message.includes("compaction paused")), "the pause");
+      const turn = host.context([...transcript, host.user("Please answer.")]);
+      await arrived.promise;
+      await host.fire("session_switch");
+      await aborted.promise;
+      await turn;
+      // Every stand-in job has ended, so none can send again.
+      await settle(host);
+      expect(requests).toBe(1);
+    } finally {
+      await server.stop(true);
+    }
   });
   test("a lost turn aborts once, but a steering batch does not; record only its fixed reason and shape", async () => {
     const { host, metrics } = await openChat();
