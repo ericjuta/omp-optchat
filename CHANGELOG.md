@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.19.2 — 2026-12-22
+
+- **Keep chatting when the compressor's provider is down.** The session's main model now writes the summaries a waiting turn needs, instead of the turn being refused. It does this only when it is on a different provider than the compressor. One turn sends at most 32 such calls, and they are charged to the main model. A larger backlog is still refused, but finished summaries are kept and each resend continues from there. `/optchat status` counts the calls.
+
+- **Accept summaries up to 544 bytes while still asking for 512.** Most rejected replies missed by a few bytes, and each one cost a rewrite. On 7,993 recorded first merge replies, the share sent back falls from 38.9% to 14.0%. This is a replay of recorded sizes, not a measured saving. Messages short enough to keep word for word still end at 512 bytes. Existing summaries do not change.
+
+- `/OptChat status` and other letter cases now run the command. A phone keyboard's capitals used to send it to the model as chat.
+
+- Fixed `/optchat prune` sometimes leaving a store that is in use out of its list. The live writer closes each probe at once, and a reset that arrived before the connection event was read as "unknown". Deletion was never affected: it takes the writer lease itself.
+
+- Removed `scripts/merge-predictor.py`. On 7,687 merges its 825-byte rule selected 51% of inputs, above its 50% limit. The `mergeSample` measurements stay.
+
 ## 0.19.1 — 2026-12-16
 
 - Fixed `turn-missing` after Auto-Learn on OMP 19.7. Private capture requests and their tool calls no longer leave OptChat waiting for a message that never appears in the main chat. No settings change or history reset is needed.

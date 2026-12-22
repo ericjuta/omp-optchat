@@ -58,7 +58,7 @@ Once merged, a part never splits. The age calculation uses the endpoint of the v
 
 | Constant | Spec reference | omp-optchat |
 |---|---|---|
-| `NODE` | 512 bytes, one summary line | 512 bytes |
+| `NODE` | 512 bytes, one summary line | 512 bytes requested, up to 544 accepted |
 | `VIEW` | 128,000 bytes, fixed budget | 128,000 bytes upper, merging down to 64,000 (a sawtooth) |
 | `JOBS` | 8 concurrent compactor calls | 8 |
 | `TRIES` | 5 attempts to get a node under `NODE` | 5, with one feedback turn per try; the shortest attempt is kept |

@@ -32,10 +32,10 @@ When history still fits the model's context, OptChat costs more than plain OMP f
 - OMP **18.10.3 or newer**, Bun, and Linux. CI checks every push and runs a weekly check against the latest published OMP SDK.
 - An authenticated model for the main chat and an authenticated compressor model. Compression uses OMP's `@smol` role by default. Choose a competent, inexpensive model explicitly if that role is unsuitable.
 
-Install the current release, **0.19.1**:
+Install the current release, **0.19.2**:
 
 ```sh
-omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.19.1'
+omp plugin install 'git+https://github.com/ericjuta/omp-optchat.git#v0.19.2'
 PI_OPENAI_STATEFUL=0 omp
 ```
 
@@ -278,7 +278,7 @@ OptChat atomically replaces and fsyncs the main view before publishing a new til
 
 OptChat migrates a v0.3.0 snapshot once. It keeps the main tiling exactly and initializes the compactor tiling from it. After a crash, durable messages beyond the saved view append to its existing prefix. A pre-0.2.0 chat without `view.json` also migrates once. Malformed or inconsistent snapshots fail closed instead of silently producing a different view.
 
-The summary target is 512 UTF-8 bytes. The main view appends leaves until its summary text exceeds 128,000 bytes. It then merges a batch down to 64,000 bytes. Merge priority measures age from the sibling pair's **last** message, with oldest-first ties. Only built parents can be used. An unfinished batch stays active across later node completions, messages, and restarts. The view never splits.
+The summary target is 512 UTF-8 bytes. A reply up to a sixteenth longer (544 bytes) is accepted, because most misses are by a few bytes and a rewrite costs another call. The main view appends leaves until its summary text exceeds 128,000 bytes. It then merges a batch down to 64,000 bytes. Merge priority measures age from the sibling pair's **last** message, with oldest-first ties. Only built parents can be used. An unfinished batch stays active across later node completions, messages, and restarts. The view never splits.
 
 The compressor has its own view, which cycles between 16,000 and 32,000 bytes. It combines main-view ranges into coarser summaries and refreshes when the main view merges. It contains only built, addressed summary lines before the target message, or through the end of a target merge. It never contains later messages.
 
@@ -294,7 +294,7 @@ Short records and child pairs that already fit are free nodes. Longer records us
 
 Each message needs a summary line (a *leaf*) before a new turn can start. A *merge* combines two existing lines. The compressor admits up to eight unfinished leaves. In the background it alternates between leaves and merges when both are available. While a turn waits, it can start up to eight leaves before the next waiting merge. It does not interrupt work already in progress. The default limit is eight concurrent jobs (`--optchat-jobs`).
 
-Each summary gets five shortening attempts with bounded feedback. OptChat keeps the shortest whole reply. If no attempt fits a 16 KB safety ceiling, the summary fails instead of being cut. A local failure, such as an invalid summary that exhausts these attempts, retries on the next appended message.
+A reply above 544 bytes is sent back for shortening, with bounded feedback, for at most five attempts in total. OptChat keeps the shortest whole reply. If no attempt fits a 16 KB safety ceiling, the summary fails instead of being cut. A local failure, such as an invalid summary that exhausts these attempts, retries on the next appended message.
 
 ### Refusals
 
@@ -312,7 +312,14 @@ HTTP, network, and timeout failures pause new compressor calls in this session. 
 
 OptChat continues to save messages during a pause. Failed nodes stay queued. A timer starts recovery without another append. Once the pause ends and earlier jobs finish, one job can probe the provider. Successful calls raise the job limit in stages: one, two, four, then the configured limit, never above it. Another provider failure restarts the pause. Closing or resetting the chat cancels the timer.
 
-If a fresh turn needs missing summaries during the pause, OptChat refuses it promptly and saves the prompt unanswered. No main-model request is sent, and no long source text, truncated history, or placeholder is sent in place of a summary. If the view is already complete, the turn can use it even if an optional merge failed.
+If a fresh turn needs missing summaries during the pause, the session's main model writes them, as long as it is on a different provider than the compressor. A main model on the same provider probably shares the outage, so it is not used. These calls are charged to the main model:
+
+- One turn sends at most 32 of them, retries included. A failed call is not repeated by the provider client, and it halves what is left.
+- They cover only the summaries that turn is waiting for, never merges or background work. With no turn waiting, none are sent; replies already on their way are kept.
+- Each has a 30-second deadline, and the turn's own 25-second wait still applies.
+- OptChat announces them once per turn, `/optchat status` counts them, and their metric rows name the main model.
+
+If the main model cannot stand in, the backlog is larger than one turn's allowance, or one message is larger than about 475 KB, OptChat refuses the turn and saves the prompt unanswered. Finished summaries are kept, so each resend continues from a smaller backlog. No long source text, truncated history, or placeholder is sent in place of a summary. If the view is already complete, the turn can use it even if an optional merge failed.
 
 OptChat does not write reasoning/thinking to its log. Ordinary tool-result text has a 30,000-character cap that retains the head and tail. Registered memory tools enforce their own bounds and are exempt from this cap. Their citations and JSON envelopes therefore remain intact.
 
@@ -471,7 +478,7 @@ With default settings:
 #### Compressor cost record
 
 Each completed compressor call appends one line to `metrics.jsonl` in the store directory. The file is append-only with mode 0600. Writes are best effort: a failed write produces a warning but never stops the chat. Every newly written row carries `pluginVersion`, the loaded package version shown by `/optchat status`, or `"unknown"` if the package metadata is unavailable. An older row without this field cannot identify its writer’s version.
-For a whole merge on its first attempt, `mergeSample` records the source size, tree level, byte limit and trimmed reply size when the provider returns a nonempty text summary with a normal stop and no refusal or tool call. Sizes are UTF-8 bytes. A missing sample is not a successful fit. Run `python3 scripts/merge-predictor.py PATH/metrics.jsonl ...` on one file per active store to screen v0.19.0 Terra merges. The report tests whether inputs of at least 825 bytes identify oversized replies. It does not measure savings.
+For a whole merge on its first attempt, `mergeSample` records the source size, tree level, byte limit and trimmed reply size when the provider returns a nonempty text summary with a normal stop and no refusal or tool call. Sizes are UTF-8 bytes. A missing sample is not a successful fit. `limitBytes` is the requested size; replies up to a sixteenth larger are accepted.
 
 A compressor row has `type: "compressor"` and these fields:
 
