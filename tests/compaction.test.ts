@@ -243,6 +243,71 @@ describe("host compaction: the open turn is never cut", () => {
     expect(viewContent(sent)).toContain("first question");
   });
 
+  test("a turn that began after a request which the host shows again: the turn goes on when a later compaction no longer shows it", async () => {
+    const host = await open();
+    const request = host.user("run for hours");
+    await host.context([request]);
+    await host.fire("agent_end", { messages: [request], willContinue: false });
+    // The request is logged already, so the next run's turn opens after it.
+    await host.context([request]);
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    const result = host.toolResult("t1", "read", "file text");
+    const next = host.assistant("reading more", { id: "t2", name: "read", arguments: {} });
+    const stored = await messageCount(host);
+    await host.fire("message_end", { message: reply });
+    await host.fire("message_end", { message: result });
+    const summary = hostCompactionSummaryInTurn(stored);
+    const branch = [messageEntry("u1", request), messageEntry("k1", reply), messageEntry("k2", result), messageEntry("k3", next)];
+    // An earlier compaction has passed the request, so it is neither handed over nor kept.
+    expect(await compact(host, { dropped: [reply, result], firstKeptEntryId: "k3" }, branch))
+      .toEqual({ compaction: { summary, firstKeptEntryId: "k3", tokensBefore: 1000 } });
+    const cut = { ...compactionSummary(host), summary } as unknown as HostMessage;
+    const more = host.toolResult("t2", "read", "more text");
+    // The host shows it again behind the summary.
+    expect(messagesOf(await host.context([cut, request, next, more])).slice(1)).toEqual([next, more]);
+    const later = host.assistant("still reading", { id: "t3", name: "read", arguments: {} });
+    expect(await compact(host, { dropped: [next, more], firstKeptEntryId: "k5" }, [...branch, messageEntry("k4", more), messageEntry("k5", later)]))
+      .toEqual({ compaction: { summary, firstKeptEntryId: "k5", tokensBefore: 1000 } });
+    // A newer request has taken its place.
+    const last = host.toolResult("t3", "read", "last text");
+    expect(messagesOf(await host.context([cut, later, last])).slice(1)).toEqual([cut, later, last]);
+  });
+
+  test("a turn that began on a stopped reply: the host leaves that reply out after a compaction, and the turn goes on", async () => {
+    const host = await open();
+    const history = await talk(host, [], "first question");
+    const stopped = { ...host.assistant("half an ans"), stopReason: "aborted" } as unknown as HostMessage;
+    const prompt = host.user("second question");
+    const stored = await messageCount(host);
+    await host.context([...history, stopped, prompt]);
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    const result = host.toolResult("t1", "read", "file text");
+    await messageCount(host);
+    const summary = hostCompactionSummaryInTurn(stored);
+    const branch = branchOf([...history, stopped, prompt, reply]);
+    // Its entry is kept.
+    expect(await compact(host, { dropped: history, firstKeptEntryId: "e3" }, branch))
+      .toEqual({ compaction: { summary, firstKeptEntryId: "e3", tokensBefore: 1000 } });
+    // Its entry would be dropped: the cut does not move to it.
+    expect(await compact(host, { dropped: [...history, stopped], firstKeptEntryId: "e4" }, branch))
+      .toEqual({ compaction: { summary, firstKeptEntryId: "e4", tokensBefore: 1000 } });
+    const cut = { ...compactionSummary(host), summary } as unknown as HostMessage;
+    expect(messagesOf(await host.context([cut, prompt, reply, result])).slice(1)).toEqual([cut, prompt, reply, result]);
+  });
+
+  test("a turn that a later request finds again is not closed by a late run end", async () => {
+    const host = await open();
+    const prompt = host.user("first question");
+    const view = messagesOf(await host.context([prompt]))[0];
+    const other = [compactionSummary(host), host.assistant("somebody else's")];
+    expect(messagesOf(await host.context(other))).toEqual([]);
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    const result = host.toolResult("t1", "read", "file text");
+    await host.context([prompt, reply, result]);
+    await host.fire("agent_end", { messages: other, willContinue: false });
+    expect(messagesOf(await host.context([prompt, reply, result]))).toEqual([view, prompt, reply, result]);
+  });
+
   test("the end of an earlier run does not close a turn that no request has missed", async () => {
     const host = await open();
     const history = await talk(host, [], "first question");

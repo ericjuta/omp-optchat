@@ -2,11 +2,13 @@
 
 ## 0.19.3 — 2026-12-27
 
-- **Fixed a session that refused every request until OMP was restarted.** When a turn began right after a host compaction, the next compaction could drop the message that marked the turn's start without OptChat noticing. Every later request, background reports included, was then stopped with "this turn's messages are missing from the host context". OptChat now sees that the message goes away and leaves a summary that points at the turn in the log, so the turn goes on.
+- **Fixed a session that refused every request until OMP was restarted.** In a long unattended run, a turn can begin after a request that the host shows again after each compaction. A later compaction stopped showing it, and OptChat did not notice that the turn's start was gone. Every later request, background reports included, was then stopped with "this turn's messages are missing from the host context". OptChat now leaves a summary that points at the turn in the log, so the turn goes on.
+
+- The same for a turn that began on a stopped or failed reply. The host leaves such a reply out after a compaction, although its entry stays.
 
 - A turn that is lost all the same now costs one refused request. It is closed when that run ends, and the next message starts a new turn.
 
-- `host-compaction` metric rows have a new decision, `anchor-not-kept`, for the first case.
+- `host-compaction` metric rows have a new decision, `anchor-not-kept`, for these cases.
 
 ## 0.19.2 — 2026-12-22
 

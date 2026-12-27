@@ -598,6 +598,11 @@ function mark(message: AgentMessage): Mark {
 	return { key: keyOf(message), stamp: stamp(message) };
 }
 
+/** The host leaves these replies out when it rebuilds its list after a compaction, although their entries stay. */
+function isStoppedReply(message: AgentMessage): boolean {
+	return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error");
+}
+
 /**
  * One turn: from a fresh prompt to the run's terminal end. Steering, asides,
  * follow-ups and retries delivered meanwhile belong to it.
@@ -1829,6 +1834,8 @@ class OptChat {
 				turn.lost = true;
 				throw new Refusal("turn-missing", "OptChat refused the request: this turn's messages are missing from the host context.");
 			}
+			// It was another list that did not hold the turn: a late run end must not close it.
+			turn.lost = false;
 			const partition = viewPartition(ctx.model);
 			if (turn.partition !== partition) {
 				// A model switch may change only block boundaries, never the frozen view bytes.
@@ -2230,11 +2237,12 @@ class OptChat {
 			const prior = turn?.cut ? inTurn("prior-in-turn-cut") : undefined;
 			if (prior) return prior;
 			// The host hands over only what follows its last compaction. An anchor that is neither there nor in what it
-			// keeps, such as that compaction's own summary, is gone after this one.
+			// keeps can go away: a rollover shows the latest user request again after the cut, until a newer one takes its
+			// place. While the host still lists such an anchor, the turn goes on from it and not from the summary.
 			const kept = event.branchEntries.findIndex((entry) => entry.id === preparation.firstKeptEntryId);
 			const stays = !anchor || kept < 0 || event.branchEntries.slice(kept).some((entry) => {
 				const message = branchEntryMessage(entry);
-				return message !== undefined && stamp(message) === anchor.stamp && keyOf(message) === anchor.key;
+				return message !== undefined && !isStoppedReply(message) && stamp(message) === anchor.stamp && keyOf(message) === anchor.key;
 			});
 			return (stays ? undefined : inTurn("anchor-not-kept")) ??
 				marker(preparation.firstKeptEntryId, anchor ? "anchor-not-dropped" : "no-anchor");
@@ -2253,7 +2261,7 @@ class OptChat {
 			const entry = event.branchEntries[index]!;
 			const message = branchEntryMessage(entry);
 			if (!message || stamp(message) !== anchor.stamp || keyOf(message) !== anchor.key) continue;
-			if (isCutPoint(entry)) return marker(entry.id, "anchor-cut-point");
+			if (isCutPoint(entry) && !isStoppedReply(message)) return marker(entry.id, "anchor-cut-point");
 			return inTurn("anchor-not-cut-point") ?? cancel("anchor-not-cut-point", "anchor-not-cut-point");
 		}
 		return inTurn("anchor-not-in-branch") ?? cancel("anchor-not-in-branch", "anchor-not-in-branch");
