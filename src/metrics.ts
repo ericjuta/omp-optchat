@@ -56,6 +56,7 @@ export type HostCutDecision =
 	| "not-ready"
 	| "no-anchor"
 	| "anchor-not-dropped"
+	| "anchor-not-kept"
 	| "prior-in-turn-cut"
 	| "leftover-summary"
 	| "no-older-history"

@@ -622,6 +622,8 @@ interface Turn {
 	after?: Mark;
 	/** Set once the host list starts the turn at an in-turn compaction summary: `first`/`after` are gone from it. */
 	cut?: boolean;
+	/** Set once a request was refused because the host list no longer holds the turn: the run's end closes it. */
+	lost?: boolean;
 }
 
 interface Pending {
@@ -1824,6 +1826,7 @@ class OptChat {
 				if (messages.length > 0 && messages.every((message) => message.role === "user" || message.role === "custom")) {
 					return undefined;
 				}
+				turn.lost = true;
 				throw new Refusal("turn-missing", "OptChat refused the request: this turn's messages are missing from the host context.");
 			}
 			const partition = viewPartition(ctx.model);
@@ -2136,12 +2139,12 @@ class OptChat {
 			if (turn) {
 				const start = this.turnStart(messages, turn);
 				// A late notice from an earlier run: this turn is not in its messages.
-				if (start < 0) return;
-				for (let index = start; index < messages.length; index++) this.logMessage(messages[index]!);
+				if (start < 0 && !turn.lost) return;
+				if (start >= 0) for (let index = start; index < messages.length; index++) this.logMessage(messages[index]!);
 			}
 			this.releaseMainWaits();
-			// Retries and queued continuations stay in the turn.
-			if (willContinue) return;
+			// Retries and queued continuations stay in the turn, but not in a lost one: each of them would be refused.
+			if (willContinue && !turn?.lost) return;
 			this.spend.flush();
 			this.turn = undefined;
 			// A prompt cancelled before its first request stays in the log, unanswered.
@@ -2224,7 +2227,16 @@ class OptChat {
 					};
 		// An earlier cut already dropped the turn's anchor: this cut is inside the turn too, and points at the same message.
 		if (!anchor || at < 0) {
-			return (turn?.cut ? inTurn("prior-in-turn-cut") : undefined) ??
+			const prior = turn?.cut ? inTurn("prior-in-turn-cut") : undefined;
+			if (prior) return prior;
+			// The host hands over only what follows its last compaction. An anchor that is neither there nor in what it
+			// keeps, such as that compaction's own summary, is gone after this one.
+			const kept = event.branchEntries.findIndex((entry) => entry.id === preparation.firstKeptEntryId);
+			const stays = !anchor || kept < 0 || event.branchEntries.slice(kept).some((entry) => {
+				const message = branchEntryMessage(entry);
+				return message !== undefined && stamp(message) === anchor.stamp && keyOf(message) === anchor.key;
+			});
+			return (stays ? undefined : inTurn("anchor-not-kept")) ??
 				marker(preparation.firstKeptEntryId, anchor ? "anchor-not-dropped" : "no-anchor");
 		}
 		if (dropped[at]!.role === "compactionSummary") return cancel("leftover-summary", "leftover-summary");

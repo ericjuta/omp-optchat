@@ -198,6 +198,62 @@ describe("host compaction: the open turn is never cut", () => {
     expect(messagesOf(await host.context([summary, later, answer, followUp])).at(-1)).toBe(followUp);
   });
 
+  test("a turn that began right after a compaction summary: the next compaction replaces that summary, and the turn goes on", async () => {
+    const host = await open();
+    const history = await talk(host, [], "first question");
+    const old = compactionSummary(host);
+    // Nothing follows the summary, so the turn opens after it.
+    await host.context([old]);
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    const result = host.toolResult("t1", "read", "file text");
+    const next = host.assistant("reading more", { id: "t2", name: "read", arguments: {} });
+    const stored = await messageCount(host);
+    await host.fire("message_end", { message: reply });
+    await host.fire("message_end", { message: result });
+    await host.context([old, reply, result]);
+    // The host hands over only what came after its last compaction: the old summary is in no list, and does not stay.
+    const branch = [
+      ...branchOf(history),
+      { type: "compaction", id: "c1", parentId: null, timestamp: new Date(stampOf(old)).toISOString(), summary: HOST_COMPACTION_SUMMARY, firstKeptEntryId: "e2", tokensBefore: 10 } as unknown as SessionEntry,
+      messageEntry("k1", reply),
+      messageEntry("k2", result),
+      messageEntry("k3", next),
+    ];
+    const outcome = await compact(host, { dropped: [reply, result], firstKeptEntryId: "k3" }, branch);
+    const summary = hostCompactionSummaryInTurn(stored);
+    expect(outcome).toEqual({ compaction: { summary, firstKeptEntryId: "k3", tokensBefore: 1000 } });
+    const more = host.toolResult("t2", "read", "more text");
+    const cut = { ...compactionSummary(host), summary } as unknown as HostMessage;
+    expect(messagesOf(await host.context([cut, next, more])).slice(1)).toEqual([cut, next, more]);
+  });
+
+  test("a turn that the host's list has lost refuses one request, not every later one", async () => {
+    const host = await open();
+    const prompt = host.user("first question");
+    await host.context([prompt]);
+    // A list without the turn's first message, and without a summary that stands for it.
+    const summary = compactionSummary(host);
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    expect(messagesOf(await host.context([summary, reply]))).toEqual([]);
+    const stopped = host.assistant("");
+    await host.fire("agent_end", { messages: [summary, reply, stopped], willContinue: false });
+    const followUp = host.user("are you there?");
+    const sent = messagesOf(await host.context([summary, reply, stopped, followUp]));
+    expect(sent.at(-1)).toBe(followUp);
+    expect(viewContent(sent)).toContain("first question");
+  });
+
+  test("the end of an earlier run does not close a turn that no request has missed", async () => {
+    const host = await open();
+    const history = await talk(host, [], "first question");
+    const prompt = host.user("second question");
+    const view = messagesOf(await host.context([...history, prompt]))[0];
+    await host.fire("agent_end", { messages: history, willContinue: false });
+    const reply = host.assistant("reading", { id: "t1", name: "read", arguments: {} });
+    const result = host.toolResult("t1", "read", "file text");
+    expect(messagesOf(await host.context([...history, prompt, reply, result]))).toEqual([view, prompt, reply, result]);
+  });
+
   test("an anchor that is itself a compaction summary: cancel", async () => {
     const host = await open();
     const history = await talk(host, [], "first question");

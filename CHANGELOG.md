@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.3 — 2026-12-27
+
+- **Fixed a session that refused every request until OMP was restarted.** When a turn began right after a host compaction, the next compaction could drop the message that marked the turn's start without OptChat noticing. Every later request, background reports included, was then stopped with "this turn's messages are missing from the host context". OptChat now sees that the message goes away and leaves a summary that points at the turn in the log, so the turn goes on.
+
+- A turn that is lost all the same now costs one refused request. It is closed when that run ends, and the next message starts a new turn.
+
+- `host-compaction` metric rows have a new decision, `anchor-not-kept`, for the first case.
+
 ## 0.19.2 — 2026-12-22
 
 - **Keep chatting when the compressor's provider is down.** The session's main model now writes the summaries a waiting turn needs, instead of the turn being refused. It does this only when it is on a different provider than the compressor. One turn sends at most 32 such calls, and they are charged to the main model. A larger backlog is still refused, but finished summaries are kept and each resend continues from there. `/optchat status` counts the calls.
