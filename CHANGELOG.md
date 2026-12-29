@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.4 — 2026-12-29
+
+- **Durable log and view writes no longer block the main thread.** Appends, summary nodes and view snapshots are written in order and fsynced off the main thread. View snapshots coalesce, so a newer snapshot replaces an older one that has not been written yet. A message and its summary are visible to the next turn before their write completes. If a write fails, the store stops and OptChat refuses further requests until restart. The synchronous write path is unchanged for callers that use it.
+- **A finished reply is durable before the next turn is shown.** This fixes a case where reasoning from the previous turn could appear in a new turn.
+- **`chat_work` tells callers how to continue a stopped scan.** When a scan stops at its byte or message bound, the tool description says to call it again with `before: next` and the same snapshot.
+
 ## 0.19.3 — 2026-12-27
 
 - **Fixed a session that refused every request until OMP was restarted.** In a long unattended run, a turn can begin after a request that the host shows again after each compaction. A later compaction stopped showing it, and OptChat did not notice that the turn's start was gone. Every later request, background reports included, was then stopped with "this turn's messages are missing from the host context". OptChat now leaves a summary that points at the turn in the log, so the turn goes on.
