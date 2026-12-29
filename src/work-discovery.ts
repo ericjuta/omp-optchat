@@ -242,11 +242,17 @@ export function discoverWork(
     returnedBytes += bytes;
     captures.push(hit);
   }
+  const next = cursor === 0 ? null : cursor;
+  // A bounded scan that stopped early must not read like "no captures": name the stop
+  // reason and the exact cursor that continues it within the same snapshot.
+  const notice = next === null
+    ? NOTICE
+    : `${NOTICE} The scan stopped early (${stopped}) with older records unread: call chat_work again with before: ${next} and the same snapshot to continue.`;
   return {
     captures,
     scope: { upperBound: scope.upperBound, before: cutoff, inspectedMessages, scannedTextBytes, truncatedPrefixes, stopped },
-    next: cursor === 0 ? null : cursor,
-    notice: NOTICE,
+    next,
+    notice,
   };
 }
 
@@ -287,7 +293,7 @@ export function registerWorkDiscoveryTool(
   pi.registerTool<typeof params>({
     name: "chat_work",
     label: "OptChat work discovery",
-    description: "Find stored work captures by question words or exact name; omit both to list captures. Read-only, no model: bounded prefix scans return exact report/call citations, recorded identities, capture completeness/time and snapshot cutoff. Reused names stay separate; missing identities stay unknown. Read the selected capture with zoom(messageId, 1, offset); work(name) reads the newest match, not necessarily this capture. next is a cursor for older records, not a promise of matches.",
+    description: "Find stored work captures by question words or exact name; omit both to list captures. Read-only, no model: bounded prefix scans return exact report/call citations, recorded identities, capture completeness/time and snapshot cutoff. Reused names stay separate; missing identities stay unknown. Read the selected capture with zoom(messageId, 1, offset); work(name) reads the newest match, not necessarily this capture. next is a cursor for older records, not a promise of matches. If scope.stopped is not end and next is non-null, the scan stopped early and older records remain unread: call chat_work again with before: next and the same snapshot to continue.",
     parameters: params,
     approval: "read",
     loadMode: "essential",

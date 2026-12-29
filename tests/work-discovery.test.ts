@@ -214,6 +214,29 @@ describe("discovery snapshot and resource bounds", () => {
     expect(hit.report.next).not.toBeNull();
   });
 
+  test("a byte-limited page names the stop reason and cursor, and resuming reaches the older capture", () => {
+    const body = "x".repeat(WORK_DISCOVERY_PREFIX_BYTES + 50_000);
+    const messages = Array.from({ length: 80 }, (_, i) => report(i, i === 0 ? "unique finding" : body));
+    const first = discover(messages, { question: "unique" });
+    expect(first.scope.stopped).toBe("scan-bytes");
+    expect(first.captures).toEqual([]);
+    expect(first.next).not.toBeNull();
+    expect(first.notice).toContain("The scan stopped early (scan-bytes)");
+    expect(first.notice).toContain(`before: ${first.next}`);
+    let result = first;
+    while (result.captures.length === 0 && result.next !== null) {
+      result = discover(messages, { question: "unique", before: result.next });
+    }
+    expect(result.captures.map((hit) => hit.report.messageId)).toEqual([0]);
+    const complete = discover(messages, { name: "MigrationScout", limit: 1 });
+    expect(complete.scope.stopped).toBe("limit");
+    expect(complete.next).not.toBeNull();
+    expect(complete.notice).toContain(`before: ${complete.next}`);
+    const done = discover([report(0)], { name: "MigrationScout" });
+    expect(done.next).toBeNull();
+    expect(done.notice).not.toContain("stopped early");
+  });
+
   test("terms beyond a report's search prefix are not fabricated as a match", () => {
     const messages = [report(0, "x".repeat(WORK_DISCOVERY_PREFIX_BYTES) + " hiddenFinding")];
     const result = discover(messages, { question: "hiddenFinding" });
