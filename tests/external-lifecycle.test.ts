@@ -57,8 +57,8 @@ test.skipIf(process.platform !== "linux")("a parent log failure revokes an alrea
     await proceed.promise;
     return originalSearch.call(this, question, names, signal);
   });
-  const append = Store.prototype.append;
-  const fault = spyOn(Store.prototype, "append").mockImplementation(function (this: Store, ...args: Parameters<Store["append"]>) {
+  const append = Store.prototype.beginAppend;
+  const fault = spyOn(Store.prototype, "beginAppend").mockImplementation(function (this: Store, ...args: Parameters<Store["beginAppend"]>) {
     if (this.directory === host.directory) throw new Error("synthetic durable-log failure");
     return append.apply(this, args);
   });

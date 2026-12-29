@@ -20,6 +20,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { open as openAsync, rename as renameAsync, unlink as unlinkAsync, type FileHandle } from "node:fs/promises";
 import { createServer, Socket, type Server } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -79,10 +80,21 @@ type Stream = {
   path: string;
   fd: number;
   writer?: { day: string; fd: number };
+  /** Daily append handle for the asynchronous record path. */
+  asyncWriter?: { day: string; handle: FileHandle };
 };
 type Lease =
   | { kind: "socket"; server: Server; failure?: Error }
   | { kind: "flock"; active: boolean };
+interface ViewWrite {
+  text: string;
+  snapshot: ViewSnapshot;
+  waiters: Array<{ resolve: () => void; reject: (error: unknown) => void }>;
+}
+export interface PendingAppend {
+  readonly message: Message;
+  readonly durable: Promise<Message>;
+}
 /** Another live writer holds this directory's lease. Nothing was read or changed in the directory. */
 export class StoreLeaseConflictError extends Error {
   override name = "StoreLeaseConflictError";
@@ -655,6 +667,100 @@ function replaceView(rootFd: number, directory: string, text: string): void {
   }
 }
 
+async function checkOwnerAsync(handle: FileHandle, path: string, directory: boolean): Promise<void> {
+  const info = await handle.stat();
+  if (
+    (directory ? !info.isDirectory() : !info.isFile()) ||
+    info.uid !== process.getuid!() || (!directory && info.nlink !== 1)
+  ) {
+    throw new Error(`Store requires an owned ${directory ? "directory" : "regular file with one hard link"}: ${path}`);
+  }
+  const mode = directory ? 0o700 : 0o600;
+  if ((info.mode & 0o7777) !== mode) {
+    await handle.chmod(mode);
+    await handle.sync();
+  }
+}
+
+async function openFileAsync(path: string, display: string, flags: number): Promise<FileHandle> {
+  const handle = await openAsync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    await checkOwnerAsync(handle, display, false);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {});
+    throw error;
+  }
+}
+
+async function syncDirectoryAsync(fd: number): Promise<void> {
+  const handle = await openAsync(descriptorPath(fd), constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function writeDurablyAsync(handle: FileHandle, text: string): Promise<void> {
+  const bytes = Buffer.from(text, "utf8");
+  const { bytesWritten } = await handle.write(bytes, 0, bytes.length);
+  if (bytesWritten !== bytes.length) {
+    throw new Error("Short Store write; close and reopen to recover the torn line");
+  }
+  await handle.sync();
+}
+
+// Asynchronous twin of replaceView: the same checks and commit order, off the main thread.
+async function replaceViewAsync(rootFd: number, directory: string, text: string): Promise<void> {
+  const target = at(rootFd, viewName);
+  let existing: FileHandle | undefined;
+  try {
+    existing = await openFileAsync(target, join(directory, viewName), constants.O_RDONLY);
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+  } finally {
+    if (existing !== undefined) await existing.close();
+  }
+  const name = `.view-${randomUUID()}.tmp`;
+  const display = join(directory, name);
+  const temporary = at(rootFd, name);
+  const handle = await openAsync(
+    temporary,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    0o600,
+  );
+  let pending = true;
+  try {
+    try {
+      await checkOwnerAsync(handle, display, false);
+      const bytes = Buffer.from(text, "utf8");
+      const { bytesWritten } = await handle.write(bytes, 0, bytes.length);
+      if (bytesWritten !== bytes.length) throw new Error(`Short Store write at ${display}`);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await renameAsync(temporary, target);
+    pending = false;
+    const root = await openAsync(descriptorPath(rootFd), constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      await root.sync();
+    } finally {
+      await root.close();
+    }
+  } catch (error) {
+    if (pending) {
+      try {
+        await unlinkAsync(temporary);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], `View write and temporary cleanup failed at ${display}`, { cause: error });
+      }
+    }
+    throw error;
+  }
+}
+
 // Never let a concurrently enlarged file turn a bounded attachment into an
 // unbounded read. Read one extra byte to reject growth, and recheck the inode.
 function readImageBytes(fd: number, expected: number, display: string): Buffer {
@@ -873,6 +979,13 @@ export class Store {
   private closing?: Promise<void>;
   private closed = false;
   private failed = false;
+  /** FIFO of asynchronous record writes; always settles, never rejects. */
+  private recordChain: Promise<void> = Promise.resolve();
+  /** Once set, synchronous record and view writes refuse to run: the two paths never interleave. */
+  private asyncWritesStarted = false;
+  private viewPending?: ViewWrite;
+  private viewActive?: ViewWrite;
+  private viewRun?: Promise<void>;
 
   private constructor(
     /** Canonical root path when opened, for reporting; never re-resolved for I/O. */
@@ -1029,8 +1142,121 @@ export class Store {
     }
   }
 
+  private assertSyncWriteAllowed(): void {
+    if (this.asyncWritesStarted) {
+      throw new Error("Store uses asynchronous writes; use the asynchronous write methods");
+    }
+  }
+
+  private assertWritableQueued(): void {
+    if (this.failed || !leaseActive(this.lease)) {
+      throw new Error("Store write or lock failed; close and reopen before writing again");
+    }
+  }
+
+  private enqueueRecordWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.recordChain.then(operation);
+    this.recordChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async appendRecordAsync(stream: Stream, value: Message | TreeNode): Promise<void> {
+    const day = localDay(new Date());
+    try {
+      if (stream.asyncWriter?.day !== day) {
+        if (stream.asyncWriter) {
+          const old = stream.asyncWriter;
+          stream.asyncWriter = undefined;
+          await old.handle.close();
+        }
+        const name = `${day}.jsonl`;
+        const handle = await openFileAsync(
+          at(stream.fd, name),
+          join(stream.path, name),
+          constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT,
+        );
+        stream.asyncWriter = { day, handle };
+        await syncDirectoryAsync(stream.fd);
+      }
+      await writeDurablyAsync(stream.asyncWriter.handle, `${JSON.stringify(value)}\n`);
+    } catch (error) {
+      // A failed write or fsync may have committed data. Never reuse that ID in-process.
+      this.failed = true;
+      throw error;
+    }
+  }
+
+  private requestViewWrite(view: ViewSnapshot, text: string): Promise<void> {
+    const waiter = Promise.withResolvers<void>();
+    const active = this.viewActive;
+    if (active !== undefined && active.text === text) {
+      active.waiters.push(waiter);
+      return waiter.promise;
+    }
+    const pending = this.viewPending;
+    if (pending !== undefined) {
+      // Latest snapshot wins: an unstarted write is replaced, and its waiters wait for this one.
+      if (pending.text !== text) {
+        pending.text = text;
+        pending.snapshot = view;
+      }
+      pending.waiters.push(waiter);
+      return waiter.promise;
+    }
+    if (active === undefined && this.view !== undefined && JSON.stringify(this.view) === JSON.stringify(view)) {
+      waiter.resolve();
+      return waiter.promise;
+    }
+    this.viewPending = { text, snapshot: view, waiters: [waiter] };
+    this.viewRun ??= this.runViewWrites();
+    return waiter.promise;
+  }
+
+  private takeViewPending(): ViewWrite | undefined {
+    const pending = this.viewPending;
+    this.viewPending = undefined;
+    return pending;
+  }
+
+  private async runViewWrites(): Promise<void> {
+    try {
+      for (;;) {
+        const pending = this.takeViewPending();
+        if (pending === undefined) return;
+        this.viewActive = pending;
+        // Records queued before this snapshot must be durable before it names them.
+        await this.recordChain;
+        let active = pending;
+        const newer = this.takeViewPending();
+        if (newer !== undefined) {
+          newer.waiters.unshift(...pending.waiters);
+          active = newer;
+          this.viewActive = newer;
+        }
+        try {
+          this.assertWritableQueued();
+          await replaceViewAsync(this.rootFd, this.directory, active.text);
+        } catch (error) {
+          this.failed = true;
+          this.viewActive = undefined;
+          for (const waiter of active.waiters) waiter.reject(error);
+          const queued = this.takeViewPending();
+          if (queued !== undefined) for (const waiter of queued.waiters) waiter.reject(error);
+          return;
+        }
+        this.view = active.snapshot;
+        this.viewActive = undefined;
+        for (const waiter of active.waiters) waiter.resolve();
+      }
+    } finally {
+      this.viewActive = undefined;
+      this.viewRun = undefined;
+    }
+  }
+
   private appendRecord(stream: Stream, value: Message | TreeNode): void {
     this.assertWritable();
+    this.assertSyncWriteAllowed();
     const day = localDay(new Date());
     try {
       if (stream.writer?.day !== day) {
@@ -1078,6 +1304,46 @@ export class Store {
     return message;
   }
 
+  /**
+   * Asynchronous twin of `append`: validates and publishes the next message immediately (so the
+   * caller can plan its view snapshot synchronously, in the same order as `append`), and queues
+   * its write and fsync in FIFO order off the main thread. `durable` resolves once the record is
+   * durable; a failed write or fsync fails the Store closed (later writes are rejected and the
+   * published record never becomes durable).
+   */
+  beginAppend(kind: Kind, text: string, date = new Date(), metadata?: MessageMetadata): PendingAppend {
+    this.assertWritable();
+    this.asyncWritesStarted = true;
+    const time = date instanceof Date ? Date.prototype.getTime.call(date) : Number.NaN;
+    if (!isKind(kind) || typeof text !== "string" || !Number.isFinite(time)) {
+      throw new Error("Invalid message kind, text, or date");
+    }
+    const stored = metadata === undefined ? undefined : parseMetadata(metadata);
+    checkCoupling(kind, stored, "new message");
+    for (const attachment of stored?.images ?? []) this.loadImage(attachment, true);
+    const message: Message = Object.freeze({
+      i: this.messages.length,
+      kind,
+      text,
+      size: kind.length + 2 + Buffer.byteLength(text, "utf8"),
+      date: new Date(time).toISOString(),
+      ...(stored === undefined ? {} : { metadata: stored }),
+    });
+    checkAssociation(message, this.messages);
+    this.messages.push(message);
+    const durable = this.enqueueRecordWrite(async () => {
+      this.assertWritableQueued();
+      await this.appendRecordAsync(this.main, message);
+      return message;
+    });
+    return { message, durable };
+  }
+
+  /** Waits for one `beginAppend`'s durable write. */
+  async appendAsync(kind: Kind, text: string, date = new Date(), metadata?: MessageMetadata): Promise<Message> {
+    return this.beginAppend(kind, text, date, metadata).durable;
+  }
+
   saveNode(value: TreeNode): void {
     this.assertWritable();
     const node = parseNode(value, "new tree node");
@@ -1092,6 +1358,31 @@ export class Store {
     }
     this.appendRecord(this.tree, node);
     this.nodes.set(key, node);
+  }
+
+  /**
+   * Asynchronous twin of `saveNode`: the node is published to `nodes` at call time (so a view
+   * snapshot planned after it can name it), and its durable write follows in FIFO order on the
+   * same queue as `appendAsync`. Resolves once durable; a failed write fails the Store closed.
+   */
+  saveNodeAsync(value: TreeNode): Promise<void> {
+    this.assertWritable();
+    this.asyncWritesStarted = true;
+    const node = parseNode(value, "new tree node");
+    this.validateCoverage(node);
+    const key = nodeKey(node.l, node.i);
+    const previous = this.nodes.get(key);
+    if (previous) {
+      if (previous.text !== node.text || previous.size !== node.size) {
+        throw new Error(`Conflicting tree node ${key}`);
+      }
+      return Promise.resolve();
+    }
+    this.nodes.set(key, node);
+    return this.enqueueRecordWrite(async () => {
+      this.assertWritableQueued();
+      await this.appendRecordAsync(this.tree, node);
+    });
   }
 
   /** Validates and durably stores one image by SHA-256 content address. */
@@ -1191,6 +1482,7 @@ export class Store {
    */
   saveView(value: ViewSnapshot): void {
     this.assertWritable();
+    this.assertSyncWriteAllowed();
     const view = parseViewV2(value, "new view snapshot", this.messages.length, this.nodes);
     try {
       replaceView(this.rootFd, this.directory, `${JSON.stringify(view)}\n`);
@@ -1199,6 +1491,20 @@ export class Store {
       throw error;
     }
     this.view = view;
+  }
+
+  /**
+   * Asynchronous, coalesced twin of `saveView`. At most one replacement is in flight; a newer
+   * snapshot committed while one is queued or in flight supersedes the older one (latest wins),
+   * and every caller waiting on a superseded snapshot resolves once the newer one is durable.
+   * The replacement waits for record writes queued before it, so a snapshot never names a
+   * record that is not yet durable. A failed replacement fails the Store closed.
+   */
+  async saveViewAsync(value: ViewSnapshot): Promise<void> {
+    this.assertWritable();
+    this.asyncWritesStarted = true;
+    const view = parseViewV2(value, "new view snapshot", this.messages.length, this.nodes);
+    return this.requestViewWrite(view, `${JSON.stringify(view)}\n`);
   }
 
   /**
@@ -1235,6 +1541,8 @@ export class Store {
 
   private async archiveHeld(now: Date, report?: Report): Promise<string> {
     const errors: unknown[] = [];
+    // Writes admitted before the archive close still finish and flush; the lease stays held.
+    await this.finishWrites(errors);
     closeStreams(this.openStreams(), errors);
     let archive: string | undefined;
     let failure: unknown;
@@ -1276,10 +1584,38 @@ export class Store {
     return [this.main, this.tree, ...(this.images === undefined ? [] : [this.images])];
   }
 
+  /** Lets already-admitted writes finish, then closes the asynchronous daily writers. */
+  private async finishWrites(errors: unknown[]): Promise<void> {
+    await this.recordChain;
+    if (this.viewRun !== undefined) await this.viewRun;
+    for (const stream of this.openStreams()) {
+      const writer = stream.asyncWriter;
+      if (writer === undefined) continue;
+      stream.asyncWriter = undefined;
+      try {
+        await writer.handle.close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  }
+
+  private async closeHeld(): Promise<void> {
+    const errors: unknown[] = [];
+    await this.finishWrites(errors);
+    try {
+      await release(this.rootFd, this.openStreams(), this.lease);
+    } catch (error) {
+      if (error instanceof AggregateError) errors.push(...error.errors);
+      else errors.push(error);
+    }
+    if (errors.length > 0) throw new AggregateError(errors, "Failed to close Store resources");
+  }
+
   close(): Promise<void> {
-    // No await between marking closed and stopping writes. In-flight writes are
-    // synchronous, so they finish/fsync before close can begin on the same thread.
+    // No await between marking closed and refusing new writes. Writes admitted
+    // earlier finish and fsync before the descriptors and lease are released.
     this.closed = true;
-    return this.closing ??= release(this.rootFd, this.openStreams(), this.lease);
+    return this.closing ??= this.closeHeld();
   }
 }

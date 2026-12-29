@@ -215,13 +215,15 @@ function checkReferences(memory: Memory, records: readonly ImportRecord[]): void
  * storage failure can leave a successfully written prefix: this is not a
  * durable batch transaction.
  */
-export function importHistory(memory: Memory, input: string): number {
+type PreparedImport =
+  | { readonly kind: 'note'; readonly text: string }
+  | { readonly kind: 'records'; readonly records: ImportRecord[] };
+
+/** Shared validation and image staging for the synchronous and asynchronous import paths. */
+function prepareImport(memory: Memory, input: string): PreparedImport {
   const trimmed = input.trim();
-  if (trimmed.length === 0) return 0;
-  if (trimmed[0] !== '{' && trimmed[0] !== '[') {
-    memory.append('note', input);
-    return 1;
-  }
+  if (trimmed.length === 0) return { kind: 'records', records: [] };
+  if (trimmed[0] !== '{' && trimmed[0] !== '[') return { kind: 'note', text: input };
 
   const records: ImportRecord[] = [];
   for (const [index, line] of input.split('\n').entries()) {
@@ -249,8 +251,30 @@ export function importHistory(memory: Memory, input: string): number {
   for (const record of records) {
     for (const { attachment, data } of record.inline) memory.store.saveImage(data, attachment.mimeType);
   }
-  for (const record of records) memory.append(record.kind, record.text, record.date, record.metadata);
-  return records.length;
+  return { kind: 'records', records };
+}
+
+export function importHistory(memory: Memory, input: string): number {
+  const prepared = prepareImport(memory, input);
+  if (prepared.kind === 'note') {
+    memory.append('note', prepared.text);
+    return 1;
+  }
+  for (const record of prepared.records) memory.append(record.kind, record.text, record.date, record.metadata);
+  return prepared.records.length;
+}
+
+/** Asynchronous twin for a live session, whose Store is written only through its async path. */
+export async function importHistoryAsync(memory: Memory, input: string): Promise<number> {
+  const prepared = prepareImport(memory, input);
+  if (prepared.kind === 'note') {
+    await memory.appendAsync('note', prepared.text);
+    return 1;
+  }
+  for (const record of prepared.records) {
+    await memory.appendAsync(record.kind, record.text, record.date, record.metadata);
+  }
+  return prepared.records.length;
 }
 
 /**

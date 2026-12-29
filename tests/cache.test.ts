@@ -16,6 +16,7 @@ import {
   talk,
   until,
 } from "./helpers/system1-chat.ts";
+import { pairOnly } from "./helpers/compressor-server.ts";
 
 type WireObject = Record<string, unknown>;
 type WireMessage = WireObject & { role: string; content: WireObject[] };
@@ -1951,6 +1952,8 @@ describe("System One messages through OptChat", () => {
     const { host, judge } = await harness.open({
       flags: gates ? SMALL_NODES : { ...SMALL_NODES, ...ALL_GATES_OFF },
       routes: { ruleWhen: "French", prefetch: [FIRST_MERGED_LINE] },
+      // Keep the merged pair lines in the view however fast the compressor answers.
+      compressorFallback: pairOnly,
     });
     let transcript = await talk(host, [], RULE_TEXT);
     if (gates) await until(() => hasNotice(host, RULE_ADDED), "rule r1");

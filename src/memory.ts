@@ -191,6 +191,15 @@ interface Compactor {
   pending: boolean;
 }
 
+interface CommitPlan {
+  next: ViewSnapshot;
+  first: number;
+  view: ViewPart[];
+  bytes: number;
+  compacting: boolean;
+  compactor: Compactor;
+}
+
 /** Level-0 nodes admitted but not yet built, at most this many, regardless of `jobs`. */
 const ADMISSION_WINDOW = 8;
 const MIN_PAGE_BYTES = 4;
@@ -623,6 +632,8 @@ export class Memory {
   private pumpQueued = false;
   private stopped = false;
   private closing: Promise<void> | undefined;
+  /** Set by the first `appendAsync`; from then on the Store is written only asynchronously. */
+  private asyncMode = false;
 
   constructor(
     readonly store: Store,
@@ -692,6 +703,29 @@ export class Memory {
     this.failedLeaves = 0;
     this.schedulePump();
     return message;
+  }
+
+  /**
+   * Asynchronous twin of `append` for the live host path. The message is published and its view
+   * snapshot planned synchronously, in the same order as `append`; only the durable writes wait,
+   * so compression and coarsening stay deterministic. Resolves once the record and its snapshot
+   * are durable. From the first call on, background node saves also use the Store's async path.
+   */
+  async appendAsync(kind: Kind, text: string, date?: Date, metadata?: MessageMetadata): Promise<Message> {
+    if (this.stopped) throw new Error("Memory is closed");
+    this.asyncMode = true;
+    const pending = this.store.beginAppend(kind, text, date, metadata);
+    // This snapshot also retries failed view commits. Only missing nodes need another job.
+    const saved = this.commitAsync([...this.view, { l: 0, i: pending.message.i }]);
+    for (const part of this.failed.values()) {
+      if (this.node(part)) this.recordCommit(part);
+      else this.enqueue(part);
+    }
+    this.failed.clear();
+    this.failedLeaves = 0;
+    this.schedulePump();
+    await Promise.all([pending.durable, saved]);
+    return pending.message;
   }
 
   /** A copied snapshot for browsing; callers cannot mutate the live tiling. */
@@ -1083,6 +1117,24 @@ export class Memory {
    * stays as it is until the next append, so the lines before the tail stay byte-identical between turns.
    */
   private commit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background?: ViewPart): void {
+    const plan = this.planCommit(proposed, preserveMain, preserveCompactor, background);
+    if (!sameSnapshot(this.store.viewSnapshot, plan.next)) this.store.saveView(plan.next);
+    this.applyCommit(plan);
+  }
+
+  /**
+   * Asynchronous twin of `commit` for the live path. The tiling becomes the live
+   * state immediately (so concurrent commits plan from the same order they are
+   * written in), and the snapshot is saved through the Store's coalesced async
+   * writer; a failed write fails the Store closed, so no later write can follow it.
+   */
+  private async commitAsync(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background?: ViewPart): Promise<void> {
+    const plan = this.planCommit(proposed, preserveMain, preserveCompactor, background);
+    this.applyCommit(plan);
+    await this.store.saveViewAsync(plan.next);
+  }
+
+  private planCommit(proposed: ViewPart[], preserveMain = false, preserveCompactor = false, background?: ViewPart): CommitPlan {
     const length = this.store.messages.length;
     let bytes = this.size(proposed);
     let view = proposed;
@@ -1117,12 +1169,15 @@ export class Memory {
         compacting: compactor.pending,
       },
     };
-    if (!sameSnapshot(this.store.viewSnapshot, next)) this.store.saveView(next);
-    this.first = first;
-    this.view = view;
-    this.bytes = bytes;
-    this.compacting = compacting;
-    this.compactor = compactor;
+    return { next, first, view, bytes, compacting, compactor };
+  }
+
+  private applyCommit(plan: CommitPlan): void {
+    this.first = plan.first;
+    this.view = plan.view;
+    this.bytes = plan.bytes;
+    this.compacting = plan.compacting;
+    this.compactor = plan.compactor;
   }
 
   /** Extends the built-prefix compactor from `previous`; pure except for node reads. */
@@ -1473,7 +1528,30 @@ export class Memory {
       text = summary;
     }
     if (this.stopped || signal.aborted) return;
-    this.store.saveNode({ l: part.l, i: part.i, text, size: utf8Bytes(text) });
+    const node = { l: part.l, i: part.i, text, size: utf8Bytes(text) };
+    if (this.asyncMode) {
+      // Publish the node and plan the snapshot synchronously, exactly as the synchronous path
+      // does, so compression order and coarsening stay deterministic; only the durable writes
+      // are deferred. The snapshot write is queued after the node write on the same FIFO, and
+      // Store.close() flushes both. A failed write fails the Store closed and is reported here.
+      const written = this.store.saveNodeAsync(node);
+      if (degraded) {
+        this.extractiveNodes++;
+        this.reportExtractive(part);
+      }
+      this.enqueueParent(part);
+      const saved = this.commitAsync(this.view, false, false, part);
+      this.recordCommit(part);
+      const reportFailure = (error: unknown) => {
+        if (!this.stopped) {
+          this.notify(`OptChat compaction write failed at ${part.i * 2 ** part.l}+${2 ** part.l}: ${failureDetail(error)}`);
+        }
+      };
+      void written.catch(reportFailure);
+      void saved.catch(reportFailure);
+      return;
+    }
+    this.store.saveNode(node);
     if (degraded) {
       this.extractiveNodes++;
       this.reportExtractive(part);

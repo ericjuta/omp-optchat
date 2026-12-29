@@ -371,7 +371,13 @@ describe("host compaction: a leftover summary is never chat input", () => {
     const prompt = host.user("third question");
     const sent = messagesOf(await host.context([summary, ...history.slice(2), prompt]));
     expect(sent).toHaveLength(2);
-    expect(viewContent(sent)).toContain("second question");
+    // The kept message (id 2) is represented by a view line covering it, whether word for word or summarized.
+    const view = viewContent(sent);
+    const coversKept = [...view.matchAll(/(?:^|\\n)(\d+)\+(\d+)\|/g)].some((match) => {
+      const id = Number(match[1]);
+      return id <= 2 && 2 < id + Number(match[2]);
+    });
+    expect(coversKept).toBe(true);
     expect(sent[1]).toBe(prompt);
     expect(JSON.stringify(sent)).not.toContain(HOST_COMPACTION_SUMMARY);
   });

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Answer } from "@oh-my-pi/pi-ai";
 import type { HostMessage } from "./helpers/fake-host.ts";
+import { pairOnly } from "./helpers/compressor-server.ts";
 import { choice, fakeJudge, noul, sessionFallbackJudge, type FakeJudge } from "./helpers/fake-judge.ts";
 import {
   Harness,
@@ -32,6 +33,8 @@ describe("prefetch through OptChat", () => {
     const { host, judge } = await harness.open({
       flags: SMALL_NODES,
       routes: { ruleWhen: "French", prefetch: [FIRST_MERGED_LINE] },
+      // Keep the merged pair lines in the view however fast the compressor answers.
+      compressorFallback: pairOnly,
     });
     let transcript = await talk(host, [], RULE_TEXT);
     await until(() => hasNotice(host, RULE_ADDED), "rule r1");
@@ -147,7 +150,7 @@ describe("chat_recall through OptChat", () => {
   test("chat_recall returns the planted message's id, as chat_search finds it, and its original text", async () => {
     harness = new Harness();
     // Raw-log seeds are off, so the only way to the planted message is the scan under the merged line that covers it.
-    const { host, judge } = await harness.open({ flags: { ...SMALL_NODES, "optchat-recall-seeds": "0" }, judge: recallJudge() });
+    const { host, judge } = await harness.open({ flags: { ...SMALL_NODES, "optchat-recall-seeds": "0" }, judge: recallJudge(), compressorFallback: pairOnly });
     let transcript: HostMessage[] = [];
     for (const text of TEXTS) transcript = await talk(host, transcript, text);
 
@@ -184,7 +187,7 @@ describe("chat_recall through OptChat", () => {
   test("on the session-model fallback, chat_recall says it is inactive and the judge sees no recall request", async () => {
     harness = new Harness();
     const judge = sessionFallbackJudge(() => ({}));
-    const { host } = await harness.open({ flags: SMALL_NODES, judge });
+    const { host } = await harness.open({ flags: SMALL_NODES, judge, compressorFallback: pairOnly });
     let transcript: HostMessage[] = [];
     for (const text of TEXTS) transcript = await talk(host, transcript, text);
 
@@ -197,7 +200,7 @@ describe("chat_recall through OptChat", () => {
 
   test("a judge failure during chat_recall yields the recall-failed text and is the last System One failure in status", async () => {
     harness = new Harness();
-    const { host } = await harness.open({ flags: SMALL_NODES, judge: recallJudge("recall judge offline") });
+    const { host } = await harness.open({ flags: SMALL_NODES, judge: recallJudge("recall judge offline"), compressorFallback: pairOnly });
     let transcript: HostMessage[] = [];
     for (const text of TEXTS) transcript = await talk(host, transcript, text);
 

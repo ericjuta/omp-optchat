@@ -53,13 +53,16 @@ async function macrotask(): Promise<void> {
   await promise;
 }
 
-/** Polls a condition at macrotask pace, bounded by a round count rather than a duration. */
+/** Polls a condition with short real-time sleeps, bounded by a wall-clock deadline (durable writes take real I/O time). */
 async function waitFor(condition: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (let round = 0; round < 2_000; round++) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
     if (await condition()) return;
-    await macrotask();
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+    const pause = Promise.withResolvers<void>();
+    setTimeout(pause.resolve, 5);
+    await pause.promise;
   }
-  throw new Error(`Timed out waiting for ${what}`);
 }
 
 async function start(

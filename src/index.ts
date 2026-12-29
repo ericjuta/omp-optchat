@@ -49,7 +49,7 @@ import {
 	type OptChatConfig,
 } from "./config.js";
 import { ContextPressure } from "./pressure.js";
-import { exportHtml, importHistory } from "./history.js";
+import { exportHtml, importHistoryAsync } from "./history.js";
 import { writeExportFile } from "./export-file.js";
 import { attachChildView, publishChildSource, registerMemoryTools, UNGUARDED, type ChildView, type PageEnvelope, type WorkEnvelope } from "./handoff.js";
 import {
@@ -772,6 +772,8 @@ class OptChat {
 	/** Keys queued for logging but not yet appended: each message is appended once, in queue order. */
 	private readonly queued = new Set<string>();
 	private logChain: Promise<void> = Promise.resolve();
+	/** Chains of earlier sessions that may still be writing; awaited only at shutdown. */
+	private priorLogChains: Promise<void>[] = [];
 	private unpublish: (() => void) | undefined;
 	private childStatus = "off";
 	private childViewEnabled = false;
@@ -1825,6 +1827,9 @@ class OptChat {
 				// Abandoned by the host (cancelled or superseded): it ignores this result.
 				if (!turn) return { messages: [] };
 			}
+			// Messages logged since the turn opened (message_end, tool_result) are durable and their
+			// bookkeeping (the turn's first stored ID, call links) is applied before the host continues.
+			await this.logChain;
 			const start = this.turnStart(messages, turn);
 			if (start < 0) {
 				// Live steering converts only the queued steering batch, for a request that already carries the view.
@@ -1970,6 +1975,8 @@ class OptChat {
 		this.awaitingRecovery = undefined;
 		// Context calls are sequential: an unfinished earlier wait was abandoned by the host.
 		if (this.pending) this.supersede(this.pending);
+		// Messages completed before this turn are durable, marked logged and in the view before it is rendered.
+		await this.logChain;
 		// The new prompt batch and the host context queued with it: everything after the last logged message.
 		const start = this.unloggedStart(messages);
 		const tail = messages.slice(start);
@@ -2038,6 +2045,9 @@ class OptChat {
 			? { blocks, viewBytes, partition, timestamp, rules, extra: [], first: mark(first) }
 			: { blocks, viewBytes, partition, timestamp, rules, extra: [], after: start > 0 ? mark(messages[start - 1]!) : undefined };
 		this.turn = turn;
+		// Durable before the host continues: the turn's logged messages and its first stored ID
+		// must exist for a host compaction that runs before the provider request.
+		await this.logChain;
 		// Freeze additions and prefetch with the view; context drops any rules retired during this await.
 		turn.extra = await this.extraFor(tail, memory, ctx, deadline, timestamp);
 		return turn;
@@ -2087,7 +2097,7 @@ class OptChat {
 					...(entry.kind === "echo" && message.role === "toolResult" && typeof message.isError === "boolean"
 						? { toolOutcome: message.isError ? "error" as const : "success" as const } : {}),
 				};
-				const stored = memory.append(entry.kind, entry.text, entry.at === undefined ? date : new Date(entry.at), metadata);
+				const stored = await memory.appendAsync(entry.kind, entry.text, entry.at === undefined ? date : new Date(entry.at), metadata);
 				if (entry.call && entry.call.id.length > 0) {
 					calls.set(entry.call.id, calls.has(entry.call.id) ? null : { messageId: stored.i, toolName: entry.call.name });
 				}
@@ -2132,11 +2142,13 @@ class OptChat {
 		}
 	}
 
-	/** The returned promise settles once every queued entry of this run is durable. */
+	/** The returned promise settles once every queued entry, including an earlier session's pending work, is durable. */
 	agentEnd(messages: AgentMessage[], willContinue: boolean): Promise<void> {
 		if (!willContinue) this.passiveRunOpen = false;
 		this.endTurn(messages, willContinue);
-		return this.logChain;
+		const prior = this.priorLogChains;
+		if (prior.length === 0) return this.logChain;
+		return Promise.all([...prior, this.logChain]).then(() => undefined);
 	}
 
 	private endTurn(messages: AgentMessage[], willContinue: boolean): void {
@@ -2169,8 +2181,10 @@ class OptChat {
 	 * message while the older history is at least as large as the turn's dropped part. Otherwise, or when the cut
 	 * cannot move there, the host's cut stands and the summary names the turn's first message, which the log holds.
 	 */
-	beforeCompact(event: SessionBeforeCompactEvent): SessionBeforeCompactResult | undefined {
+	async beforeCompact(event: SessionBeforeCompactEvent): Promise<SessionBeforeCompactResult | undefined> {
 		if (this.passive) return undefined;
+		// Messages completed before this compaction are durable and their bookkeeping applied.
+		await this.logChain;
 		const answer = this.answerCompaction(event);
 		const tokens: unknown = event.preparation.tokensBefore;
 		// One row per answered compaction, counts and a closed reason only: the sink never sees message text.
@@ -2293,6 +2307,10 @@ class OptChat {
 		this.lastEvidence = undefined;
 		this.turn = undefined;
 		this.cutoff = Date.now();
+		// An earlier session's queued entry may still be hydrating from host storage. The new session
+		// must not wait for it: its own entries start a fresh chain, ordered in the store's write queue.
+		this.priorLogChains.push(this.logChain);
+		this.logChain = Promise.resolve();
 		this.captured = new Map();
 		this.capturedCalls = new Map();
 		this.resetCacheFence();
@@ -2318,7 +2336,8 @@ class OptChat {
 		else this.projectEvidence?.reset();
 		this.turn = undefined;
 		// Queued appends settle while the store is still open.
-		await this.logChain;
+		await Promise.all([...this.priorLogChains, this.logChain]);
+		this.priorLogChains = [];
 		// Triage still judging gets a short wait, then is abandoned: it must never write once the store closes.
 		await this.settleTriage();
 		this.spend.flush();
@@ -2508,7 +2527,7 @@ class OptChat {
 					return;
 				case "import":
 					if (!ctx.isIdle()) throw new Error("wait until the agent is idle before importing");
-					ctx.ui.notify(this.importFrom(argument, ctx.cwd), "info");
+					ctx.ui.notify(await this.importFrom(argument, ctx.cwd), "info");
 					return;
 				case "rules":
 					ctx.ui.notify(this.rulesCommand(argument), "info");
@@ -2854,10 +2873,10 @@ class OptChat {
 		return `OptChat exported ${memory.status().messages} messages to ${path}`;
 	}
 
-	private importFrom(argument: string, cwd: string): string {
+	private async importFrom(argument: string, cwd: string): Promise<string> {
 		const memory = this.openMemory();
 		const path = this.pathArgument(argument, cwd);
-		const count = importHistory(memory, readFileSync(path, "utf8"));
+		const count = await importHistoryAsync(memory, readFileSync(path, "utf8"));
 		return `OptChat imported ${count} messages from ${path}`;
 	}
 

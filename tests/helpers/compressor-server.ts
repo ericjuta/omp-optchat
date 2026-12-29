@@ -32,8 +32,20 @@ function reply(model: string, text: string): Response {
   return new Response(body, { headers: SSE_HEADERS });
 }
 
-/** `replies` scripts the first requests in arrival order. Later requests get `SUMMARY`. */
-export async function startCompressorServer(replies: readonly (string | Response)[] = []): Promise<CompressorServer> {
+/**
+ * Answers pair merges with `SUMMARY` and refuses every deeper merge (an empty reply fails that compaction),
+ * so a chat's view keeps its merged pair lines however fast the compressor answers.
+ */
+export function pairOnly(body: Record<string, unknown>): string {
+  const merge = /merge lines \d+\+(\d+) and/.exec(JSON.stringify(body));
+  return merge !== null && Number(merge[1]) > 1 ? "" : SUMMARY;
+}
+
+/** `replies` scripts the first requests in arrival order. Later requests get `fallback(body)`, by default `SUMMARY`. */
+export async function startCompressorServer(
+  replies: readonly (string | Response)[] = [],
+  fallback: (body: Record<string, unknown>) => string | Response = () => SUMMARY,
+): Promise<CompressorServer> {
   const bodies: Array<Record<string, unknown>> = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -46,7 +58,7 @@ export async function startCompressorServer(replies: readonly (string | Response
       }
       const body = (await request.json()) as Record<string, unknown>;
       bodies.push(body);
-      const scripted = replies[bodies.length - 1] ?? SUMMARY;
+      const scripted = replies[bodies.length - 1] ?? fallback(body);
       return typeof scripted === "string" ? reply(String(body.model), scripted) : scripted;
     },
   });

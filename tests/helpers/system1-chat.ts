@@ -60,6 +60,8 @@ export interface OpenOptions {
   judge?: FakeJudge;
   /** Use this compressor server; the default starts one for this harness. */
   compressor?: CompressorServer;
+  /** Reply for the default compressor beyond its scripted requests; default `SUMMARY`. */
+  compressorFallback?: (body: Record<string, unknown>) => string | Response;
 }
 
 /** Owns every host and loopback server a test opens, and closes them in order. */
@@ -69,7 +71,7 @@ export class Harness {
 
   async open(options: OpenOptions = {}): Promise<{ host: FakeHost; judge: FakeJudge; compressor: CompressorServer }> {
     const judge = options.judge ?? routedJudge(options.routes);
-    const compressor = options.compressor ?? (await startCompressorServer());
+    const compressor = options.compressor ?? (await startCompressorServer([], options.compressorFallback));
     if (!options.compressor) this.servers.push(compressor);
     const host = await openFakeHost(createOptChat({ judge: () => judge }), {
       flags: options.flags ?? {},
@@ -97,13 +99,16 @@ export function viewContent(messages: readonly unknown[]): string {
 export const hasNotice = (host: FakeHost, prefix: string): boolean =>
   host.notices.some((notice) => notice.message.startsWith(prefix));
 
-/** Polls at macrotask pace, bounded by a round count. */
+/** Polls with short real-time sleeps, bounded by a wall-clock deadline. */
 export async function until(condition: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (let round = 0; round < 2_000; round++) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
     if (await condition()) return;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+    const pause = Promise.withResolvers<void>();
+    setTimeout(pause.resolve, 5);
+    await pause.promise;
   }
-  throw new Error(`Timed out waiting for ${what}`);
 }
 
 /** One complete user turn; returns the transcript a host would hold after it. */

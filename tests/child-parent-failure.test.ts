@@ -30,8 +30,8 @@ test("parent log failure removes a persisted child pack before the next continua
 
     const turn = parent.user("Begin the failure turn.");
     await parent.context([original, turn]);
-    const append = Store.prototype.append;
-    const fault = spyOn(Store.prototype, "append").mockImplementation(function (this: Store, ...args: Parameters<Store["append"]>) {
+    const append = Store.prototype.beginAppend;
+    const fault = spyOn(Store.prototype, "beginAppend").mockImplementation(function (this: Store, ...args: Parameters<Store["beginAppend"]>) {
       if (this.directory === parent.directory) throw new Error("synthetic parent-log failure");
       return append.apply(this, args);
     });
