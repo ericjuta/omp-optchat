@@ -1533,7 +1533,8 @@ export class Memory {
       // Publish the node and plan the snapshot synchronously, exactly as the synchronous path
       // does, so compression order and coarsening stay deterministic; only the durable writes
       // are deferred. The snapshot write is queued after the node write on the same FIFO, and
-      // Store.close() flushes both. A failed write fails the Store closed and is reported here.
+      // the job finishes once both are durable, so a settled job leaves no pending write. A
+      // failed write fails the Store closed and is reported here.
       const written = this.store.saveNodeAsync(node);
       if (degraded) {
         this.extractiveNodes++;
@@ -1547,8 +1548,11 @@ export class Memory {
           this.notify(`OptChat compaction write failed at ${part.i * 2 ** part.l}+${2 ** part.l}: ${failureDetail(error)}`);
         }
       };
-      void written.catch(reportFailure);
-      void saved.catch(reportFailure);
+      try {
+        await Promise.all([written, saved]);
+      } catch (error) {
+        reportFailure(error);
+      }
       return;
     }
     this.store.saveNode(node);

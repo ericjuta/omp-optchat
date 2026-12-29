@@ -2,7 +2,7 @@
 
 ## 0.19.4 — 2026-12-29
 
-- **Durable log and view writes no longer block the main thread.** Appends, summary nodes and view snapshots are written in order and fsynced off the main thread. View snapshots coalesce, so a newer snapshot replaces an older one that has not been written yet. A message and its summary are visible to the next turn before their write completes. If a write fails, the store stops and OptChat refuses further requests until restart. The synchronous write path is unchanged for callers that use it.
+- **Durable log and view writes no longer block the main thread.** Appends, summary nodes and view snapshots are written in order and fsynced off the main thread. View snapshots coalesce, so a newer snapshot replaces an older one that has not been written yet. A message and its summary are visible to the next turn before their write completes, and a compaction job finishes only after its summary node and view snapshot are durable. If a write fails, the store stops and OptChat refuses further requests until restart. The synchronous write path is unchanged for callers that use it.
 - **A finished reply is durable before the next turn is shown.** This fixes a case where reasoning from the previous turn could appear in a new turn.
 - **`chat_work` tells callers how to continue a stopped scan.** When a scan stops at its byte or message bound, the tool description says to call it again with `before: next` and the same snapshot.
 
