@@ -87,6 +87,8 @@ describe("value hint composition through OptChat", () => {
   const LONG_MESSAGES = [LONG(1), LONG(2), LONG(3)];
 
   async function longChat(flags: Record<string, string | boolean>) {
+    // The test runs two chats; close the first host before the second replaces the harness.
+    await harness?.close();
     harness = new Harness();
     const { host, judge, compressor } = await harness.open({
       flags,

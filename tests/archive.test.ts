@@ -318,7 +318,9 @@ describe("Store archive metadata, images, and paging", () => {
       expect(() => store.append("user", "stray", undefined, { work: { source: "task", completeness: "full" } })).toThrow();
       expect(store.messages).toHaveLength(0);
       await store.close();
-      expect((await Store.open(directory)).messages).toHaveLength(0);
+      const reopened = await Store.open(directory);
+      expect(reopened.messages).toHaveLength(0);
+      await reopened.close();
     });
   });
 
