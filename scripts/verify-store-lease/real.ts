@@ -651,8 +651,8 @@ const MUTANTS: readonly Mutant[] = [
 		id: "sidecar-path-by-pathname",
 		probe: sidecarWritesFollowTheInode,
 		claim: "a sidecar path built from store.directory sends ledger and metrics into whichever store sits at the old path",
-		anchor: "    return at(this.rootFd, name);",
-		replacement: "    return join(this.directory, name);",
+		anchor: "    this.assertWritable();\n    return at(this.rootFd, name);",
+		replacement: "    this.assertWritable();\n    return join(this.directory, name);",
 	},
 	{
 		id: "sidecar-path-without-writable-check",

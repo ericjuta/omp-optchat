@@ -788,6 +788,53 @@ describe("readCompressorSpend", () => {
   });
 });
 
+describe("store write and close rows", () => {
+  test("both types serialize their fields with the plugin version and are not compressor calls", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "optchat-store-rows-")));
+    roots.push(root);
+    const path = join(root, METRICS_FILE);
+    const write = { type: "store-write", at: USAGE.at, phase: "record", stream: "tree", error: "ENOSPC write" } as const;
+    const close = { type: "store-close", at: USAGE.at, close: "archive", pendingRecords: 2, pendingViews: 1, waitedMs: 7, errors: 0 } as const;
+    appendMetric(path, write);
+    appendMetric(path, close);
+    expect(rowsOf(path)).toEqual([{ ...write, pluginVersion }, { ...close, pluginVersion }]);
+    expect(readCompressorSpend(path)).toEqual({ calls: 0, reportedUsd: 0, unknownCost: 0 });
+  });
+
+  test("a session that logged messages records its close, with no message text or path", async () => {
+    const { host, metrics } = await openChat();
+    await seed(host);
+    await host.shutdown();
+    const rows = rowsOfType(metrics, "store-close");
+    expect(rows).toEqual([{
+      type: "store-close", at: expect.any(String), pluginVersion, close: "close",
+      pendingRecords: expect.any(Number), pendingViews: expect.any(Number), waitedMs: expect.any(Number), errors: 0,
+    }]);
+    expect(isIso(rows[0]!.at)).toBe(true);
+    expect(rowsOf(metrics).at(-1)).toEqual(rows[0]!);
+    const raw = JSON.stringify(rows);
+    for (const text of [...SEED_TEXTS, host.directory]) expect(raw).not.toContain(text);
+  });
+
+  test("a failed log write is recorded although the failed store refuses its sidecar path", async () => {
+    const { host, metrics } = await openChat();
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    // A directory where the daily log file belongs makes the first append fail.
+    await mkdir(join(host.directory, "main", `${day}.jsonl`));
+    await host.context([host.user("private prompt")]);
+    await until(() => rowsOfType(metrics, "store-write").length > 0, "the failed write's row");
+    expect(rowsOfType(metrics, "store-write")[0]).toEqual({
+      type: "store-write", at: expect.any(String), pluginVersion, phase: "record", stream: "main", error: expect.stringMatching(/^EISDIR\b[^/]*$/),
+    });
+    await host.shutdown();
+    expect(rowsOfType(metrics, "store-close")).toHaveLength(1);
+    const raw = readFileSync(metrics, "utf8");
+    expect(raw).not.toContain("private prompt");
+    expect(raw).not.toContain(host.directory);
+  });
+});
+
 describe("an inactive session", () => {
   test("the reason is stored in the session log and shown by status; the holder's log has none", async () => {
     const { host: holder, compressor } = await openChat();

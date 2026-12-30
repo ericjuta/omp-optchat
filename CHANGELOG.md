@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Failed store writes and closes now leave a record.** `metrics.jsonl` gets a `store-write` row when a log, summary or view write fails, and a `store-close` row when a store closes or is archived. The first holds the kind of write and a short error label. The second holds how many writes were unfinished, how long the close waited, and how many log files failed to close. Neither contains message text, summaries or file paths. Before this, a failure was only shown as a notice, so an unattended session left no trace of it.
+- **Local host tests work on Bun 1.5.0 again.** A test preload resolves OMP 18.10.3's source package-root imports before its legacy shims self-resolve; production imports and the CI-pinned Bun are unchanged.
+- **Added an offline length-retry replay.** `evals/compressor/replay-length.ts` compares recorded prompt variants and byte limits without model calls. The recorded evidence keeps the merge prompt at 512 bytes requested and 544 accepted.
+
 ## 0.19.4 — 2026-12-29
 
 - **Durable log and view writes no longer block the main thread.** Appends, summary nodes and view snapshots are written in order and fsynced off the main thread. View snapshots coalesce, so a newer snapshot replaces an older one that has not been written yet. A message and its summary are visible to the next turn before their write completes, and a compaction job finishes only after its summary node and view snapshot are durable. If a write fails, the store stops and OptChat refuses further requests until restart. The synchronous write path is unchanged for callers that use it.

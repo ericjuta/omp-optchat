@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { appendFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJsonl, importHistoryAsync } from "../src/history.ts";
@@ -126,6 +127,139 @@ describe("Store asynchronous writes", () => {
         await chmod(directory, 0o700);
       }
       await store.close();
+    });
+  });
+});
+
+describe("Store observer", () => {
+  function eventsOf(store: Store): unknown[] {
+    const events: unknown[] = [];
+    store.setObserver((event) => events.push(event));
+    return events;
+  }
+
+  test("a failed async record write is reported once, without a path or record text", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      await mkdir(join(directory, "main", `${localDay(new Date())}.jsonl`));
+      const outcomes = await Promise.allSettled([store.appendAsync("user", "private first"), store.appendAsync("user", "private queued")]);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+      expect(events).toEqual([{ type: "write-failure", phase: "record", stream: "main", error: expect.stringMatching(/^EISDIR\b[^/]*$/) }]);
+      expect(JSON.stringify(events)).not.toContain("private");
+      await store.close();
+    });
+  });
+
+  test("a failed async node write names the tree stream", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      await store.appendAsync("user", "first");
+      await mkdir(join(directory, "tree", `${localDay(new Date())}.jsonl`));
+      const text = "private summary";
+      await expect(store.saveNodeAsync({ l: 0, i: 0, text, size: Buffer.byteLength(text, "utf8") })).rejects.toMatchObject({ code: "EISDIR" });
+      expect(events).toEqual([{ type: "write-failure", phase: "record", stream: "tree", error: expect.stringMatching(/^EISDIR\b[^/]*$/) }]);
+      await store.close();
+    });
+  });
+
+  test.skipIf(process.getuid?.() === 0)("a failed async view write is reported without a path", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      await store.appendAsync("user", "first");
+      await chmod(directory, 0o500);
+      try {
+        await expect(store.saveViewAsync(rawView(1))).rejects.toThrow();
+      } finally {
+        await chmod(directory, 0o700);
+      }
+      expect(events).toEqual([{ type: "write-failure", phase: "view", stream: null, error: expect.stringMatching(/^EACCES\b[^/]*$/) }]);
+      await store.close();
+    });
+  });
+
+  test("close reports once what was unfinished when it began", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      const writes = [store.appendAsync("user", "private a"), store.appendAsync("talk", "private b"), store.saveViewAsync(rawView(2))];
+      await Promise.all([store.close(), store.close()]);
+      await Promise.all(writes);
+      await store.close();
+      expect(events).toEqual([{ type: "close", close: "close", pendingRecords: 2, pendingViews: 1, waitedMs: expect.any(Number), errors: 0 }]);
+    });
+  });
+
+  test("settled writes are not counted as unfinished", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      await store.appendAsync("user", "first");
+      await store.saveViewAsync(rawView(1));
+      await store.close();
+      expect(events).toEqual([{ type: "close", close: "close", pendingRecords: 0, pendingViews: 0, waitedMs: expect.any(Number), errors: 0 }]);
+    });
+  });
+
+  test("archive reports its drain while the directory still has its name", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      store.setObserver((event, sidecarPath) => appendFileSync(sidecarPath("events.log"), `${JSON.stringify(event)}\n`));
+      const write = store.appendAsync("user", "first");
+      const archive = await store.archive(new Date());
+      await write;
+      await store.close();
+      const lines = (await readFile(join(archive, "events.log"), "utf8")).trim().split("\n");
+      expect(lines.map((line) => JSON.parse(line))).toEqual([
+        { type: "close", close: "archive", pendingRecords: 1, pendingViews: 0, waitedMs: expect.any(Number), errors: 0 },
+      ]);
+    });
+  });
+
+  test("the observer's paths follow the held directory, not whatever took its old name", async () => {
+    await withDirectory(async (root, directory) => {
+      const store = await Store.open(directory);
+      store.setObserver((event, sidecarPath) => appendFileSync(sidecarPath("events.log"), `${event.type}\n`));
+      await store.appendAsync("user", "first");
+      const moved = join(root, "moved");
+      await rename(directory, moved);
+      await mkdir(directory, { mode: 0o700 });
+      await store.close();
+      expect(await readdir(directory)).toEqual([]);
+      expect(await readFile(join(moved, "events.log"), "utf8")).toBe("close\n");
+    });
+  });
+
+  test("a store with only synchronous writes reports no close", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      const events = eventsOf(store);
+      store.append("user", "sync");
+      store.saveView(rawView(1));
+      await store.close();
+      expect(events).toEqual([]);
+    });
+  });
+
+  test("a throwing observer changes neither the write error nor the close", async () => {
+    await withDirectory(async (_root, directory) => {
+      const store = await Store.open(directory);
+      let calls = 0;
+      store.setObserver(() => {
+        calls++;
+        throw new Error("observer failed");
+      });
+      const blocked = join(directory, "main", `${localDay(new Date())}.jsonl`);
+      await mkdir(blocked);
+      await expect(store.appendAsync("user", "first")).rejects.toMatchObject({ code: "EISDIR" });
+      await expect(store.appendAsync("user", "second")).rejects.toThrow("Store write or lock failed");
+      await store.close();
+      expect(calls).toBe(2);
+      // The lease was released: the directory opens again.
+      await rm(blocked, { recursive: true });
+      await (await Store.open(directory)).close();
     });
   });
 });

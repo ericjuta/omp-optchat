@@ -95,6 +95,31 @@ export interface PendingAppend {
   readonly message: Message;
   readonly durable: Promise<Message>;
 }
+/**
+ * What a Store tells its observer about asynchronous writes: fixed labels, counts and a failure label.
+ * Never record text, summary text or a path.
+ */
+export type StoreEvent =
+  | { readonly type: "write-failure"; readonly phase: "record"; readonly stream: "main" | "tree"; readonly error: string }
+  | { readonly type: "write-failure"; readonly phase: "view"; readonly stream: null; readonly error: string }
+  | {
+    readonly type: "close";
+    readonly close: "close" | "archive";
+    /** Record writes admitted but not settled when the close began. */
+    readonly pendingRecords: number;
+    /** View writes queued or in flight when the close began; coalesced snapshots count once. */
+    readonly pendingViews: number;
+    /** Time the close waited for those writes and for closing the daily writers. */
+    readonly waitedMs: number;
+    /** Daily writers that failed to close. A failed write has its own event. */
+    readonly errors: number;
+  };
+/**
+ * Called synchronously while the store still holds its directory, even when it is closing or failed. `sidecarPath`
+ * resolves like `Store.sidecarPath` but works in those states; it is valid only during the call, and throws once the
+ * lease is lost. Anything the observer throws is ignored.
+ */
+export type StoreObserver = (event: StoreEvent, sidecarPath: (name: string) => string) => void;
 /** Another live writer holds this directory's lease. Nothing was read or changed in the directory. */
 export class StoreLeaseConflictError extends Error {
   override name = "StoreLeaseConflictError";
@@ -126,6 +151,23 @@ export function isViewFile(name: string): boolean {
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
+}
+
+/** Names a write failure without its path: the error code and system call, or the message up to its first path. */
+function failureLabel(error: unknown): string {
+  if (error instanceof AggregateError && error.cause !== undefined) return failureLabel(error.cause);
+  if (!(error instanceof Error)) return "unknown error";
+  if ("code" in error && typeof error.code === "string") {
+    return "syscall" in error && typeof error.syscall === "string" ? `${error.code} ${error.syscall}` : error.code;
+  }
+  // Store messages name files by absolute path, always last.
+  return error.message.split("/", 1)[0]!.replace(/(?: at|:)? *$/, "") || "unknown error";
+}
+
+function checkSidecarName(name: string): void {
+  if (name.length === 0 || name === "." || name === ".." || name.includes("/") || name.includes("\0")) {
+    throw new Error(`Store sidecar name must be a single plain file name: ${JSON.stringify(name)}`);
+  }
 }
 
 function record(value: unknown, fields: string[], where: string, optional: string[] = []): Record<string, unknown> {
@@ -981,11 +1023,14 @@ export class Store {
   private failed = false;
   /** FIFO of asynchronous record writes; always settles, never rejects. */
   private recordChain: Promise<void> = Promise.resolve();
+  /** Record writes on `recordChain` that have not settled. */
+  private pendingRecords = 0;
   /** Once set, synchronous record and view writes refuse to run: the two paths never interleave. */
   private asyncWritesStarted = false;
   private viewPending?: ViewWrite;
   private viewActive?: ViewWrite;
   private viewRun?: Promise<void>;
+  private observer?: StoreObserver;
 
   private constructor(
     /** Canonical root path when opened, for reporting; never re-resolved for I/O. */
@@ -1038,6 +1083,21 @@ export class Store {
       }
       throw error;
     }
+  }
+
+  /** Reports asynchronous write failures and the drain of each close or archive. At most one observer. */
+  setObserver(observer: StoreObserver | undefined): void {
+    this.observer = observer;
+  }
+
+  private emit(event: StoreEvent): void {
+    try {
+      this.observer?.(event, (name) => {
+        checkSidecarName(name);
+        if (!leaseActive(this.lease)) throw new Error("Store lock failed; another writer may hold its directory");
+        return at(this.rootFd, name);
+      });
+    } catch { /* Diagnostics must not change write or close semantics. */ }
   }
 
   private assertWritable(): void {
@@ -1155,8 +1215,10 @@ export class Store {
   }
 
   private enqueueRecordWrite<T>(operation: () => Promise<T>): Promise<T> {
+    this.pendingRecords++;
     const run = this.recordChain.then(operation);
-    this.recordChain = run.then(() => undefined, () => undefined);
+    const settle = (): void => { this.pendingRecords--; };
+    this.recordChain = run.then(settle, settle);
     return run;
   }
 
@@ -1182,6 +1244,9 @@ export class Store {
     } catch (error) {
       // A failed write or fsync may have committed data. Never reuse that ID in-process.
       this.failed = true;
+      this.emit({
+        type: "write-failure", phase: "record", stream: stream === this.main ? "main" : "tree", error: failureLabel(error),
+      });
       throw error;
     }
   }
@@ -1239,6 +1304,7 @@ export class Store {
         } catch (error) {
           this.failed = true;
           this.viewActive = undefined;
+          this.emit({ type: "write-failure", phase: "view", stream: null, error: failureLabel(error) });
           for (const waiter of active.waiters) waiter.reject(error);
           const queued = this.takeViewPending();
           if (queued !== undefined) for (const waiter of queued.waiters) waiter.reject(error);
@@ -1514,9 +1580,7 @@ export class Store {
    * already belong to something else. `name` must be a single plain file name.
    */
   sidecarPath(name: string): string {
-    if (name.length === 0 || name === "." || name === ".." || name.includes("/") || name.includes("\0")) {
-      throw new Error(`Store sidecar name must be a single plain file name: ${JSON.stringify(name)}`);
-    }
+    checkSidecarName(name);
     this.assertWritable();
     return at(this.rootFd, name);
   }
@@ -1542,7 +1606,7 @@ export class Store {
   private async archiveHeld(now: Date, report?: Report): Promise<string> {
     const errors: unknown[] = [];
     // Writes admitted before the archive close still finish and flush; the lease stays held.
-    await this.finishWrites(errors);
+    await this.finishWrites("archive", errors);
     closeStreams(this.openStreams(), errors);
     let archive: string | undefined;
     let failure: unknown;
@@ -1584,8 +1648,14 @@ export class Store {
     return [this.main, this.tree, ...(this.images === undefined ? [] : [this.images])];
   }
 
-  /** Lets already-admitted writes finish, then closes the asynchronous daily writers. */
-  private async finishWrites(errors: unknown[]): Promise<void> {
+  /**
+   * Lets already-admitted writes finish, then closes the asynchronous daily writers and reports the drain. The caller
+   * releases the directory and the lease afterwards.
+   */
+  private async finishWrites(close: "close" | "archive", errors: unknown[]): Promise<void> {
+    const pendingRecords = this.pendingRecords;
+    const pendingViews = Number(this.viewActive !== undefined) + Number(this.viewPending !== undefined);
+    const started = performance.now();
     await this.recordChain;
     if (this.viewRun !== undefined) await this.viewRun;
     for (const stream of this.openStreams()) {
@@ -1598,11 +1668,16 @@ export class Store {
         errors.push(error);
       }
     }
+    if (!this.asyncWritesStarted) return;
+    this.emit({
+      type: "close", close, pendingRecords, pendingViews,
+      waitedMs: Math.round(performance.now() - started), errors: errors.length,
+    });
   }
 
   private async closeHeld(): Promise<void> {
     const errors: unknown[] = [];
-    await this.finishWrites(errors);
+    await this.finishWrites("close", errors);
     try {
       await release(this.rootFd, this.openStreams(), this.lease);
     } catch (error) {

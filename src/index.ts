@@ -794,7 +794,7 @@ class OptChat {
 		private readonly settleTimeoutMs: number,
 		private readonly observe: (row: MetricRow, file: string | undefined) => void,
 		/** The metric sink of a store: descriptor-relative to it unless OPTCHAT_METRICS_FILE redirects it. */
-		private readonly metricsFile: (store: Store) => string,
+		private readonly metricsFile: (store: Pick<Store, "sidecarPath">) => string,
 		private readonly policy: CompressorPolicy = {},
 		private readonly judges: JudgeFactory = hostJudge,
 		private readonly extractorFor: (ctx: ExtensionContext | undefined) => Extractor = hostExtractor,
@@ -864,6 +864,7 @@ class OptChat {
 	private activate(ctx: ExtensionContext, store: Store, config: OptChatConfig, model: Model): void {
 		let rules: RuleLedger | undefined;
 		let memory: Memory;
+		this.observeStore(store);
 		try {
 			rules = config.gates.rules ? RuleLedger.open(() => store.sidecarPath(LEDGER_FILE)) : undefined;
 			if (!this.toolsRegistered) {
@@ -1280,9 +1281,13 @@ class OptChat {
 	/** Appends one row to the store's metric sink. Best effort: a failed write is a warning and never stops the chat. */
 	private record(row: MetricRow): void {
 		const store = this.store;
+		this.appendRow(row, () => (store === undefined ? undefined : this.metricsFile(store)));
+	}
+
+	private appendRow(row: MetricRow, locate: () => string | undefined): void {
 		let file: string | undefined;
 		try {
-			file = store === undefined ? undefined : this.metricsFile(store);
+			file = locate();
 		} catch {
 			// Only a store that is closed or failed refuses its sidecar path, and it reported that itself: drop the row.
 		}
@@ -1291,6 +1296,28 @@ class OptChat {
 		} catch (error) {
 			this.notify(`OptChat metrics: ${errorText(error)}`, "warning");
 		}
+	}
+
+	/**
+	 * Records the store's failed asynchronous writes and its close drain. `record` cannot: a failed or closing store
+	 * refuses `Store.sidecarPath`. The observer's own resolver works until the store releases its directory.
+	 */
+	private observeStore(store: Store): void {
+		store.setObserver((event, sidecarPath) => {
+			const at = new Date().toISOString();
+			const row: MetricRow = event.type === "close"
+				? {
+					type: "store-close",
+					at,
+					close: event.close,
+					pendingRecords: event.pendingRecords,
+					pendingViews: event.pendingViews,
+					waitedMs: event.waitedMs,
+					errors: event.errors,
+				}
+				: { type: "store-write", at, phase: event.phase, stream: event.stream, error: boundedProviderError(event.error) };
+			this.appendRow(row, () => this.metricsFile({ sidecarPath }));
+		});
 	}
 
 	private async compress(request: CompactionRequest, signal: AbortSignal): Promise<string> {
@@ -2919,7 +2946,7 @@ export function createOptChat(options: OptChatOptions = {}): (pi: ExtensionAPI) 
 		let chat: OptChat | undefined;
 		const override = process.env.OPTCHAT_METRICS_FILE;
 		// The default sink is the store's own `metrics.jsonl`; the evidence runner points each host at a file outside its store copy.
-		const metricsFile = (store: Store): string => override || store.sidecarPath(METRICS_FILE);
+		const metricsFile = (store: Pick<Store, "sidecarPath">): string => override || store.sidecarPath(METRICS_FILE);
 		const observe = (row: MetricRow, file: string | undefined): void => {
 			try {
 				if (file) appendMetric(file, row);

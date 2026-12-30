@@ -168,8 +168,49 @@ export interface CacheHookRow {
 	readonly waitMs: number;
 }
 
+/**
+ * One failed asynchronous store write (`type: "store-write"`). The store accepts no write after it. Never the record,
+ * the summary or a path.
+ */
+export interface StoreWriteRow {
+	readonly type: "store-write";
+	readonly at: string;
+	/** A log or tree record, or the view snapshot. */
+	readonly phase: "record" | "view";
+	/** The stream of a record write; null for a view write. */
+	readonly stream: "main" | "tree" | null;
+	/** Error code and system call, or the store's own error text without its path; at most 200 characters. */
+	readonly error: string | null;
+}
+
+/**
+ * What one store close or archive waited for (`type: "store-close"`): counts only. Written before the directory and the
+ * lease are released, and only when the store used asynchronous writes.
+ */
+export interface StoreCloseRow {
+	readonly type: "store-close";
+	readonly at: string;
+	readonly close: "close" | "archive";
+	/** Record writes not yet settled when the close began. */
+	readonly pendingRecords: number;
+	/** View writes queued or in flight when the close began; coalesced snapshots count once. */
+	readonly pendingViews: number;
+	/** Time spent finishing those writes and closing the log writers. */
+	readonly waitedMs: number;
+	/** Log writers that failed to close; a failed write has its own `store-write` row. */
+	readonly errors: number;
+}
+
 /** Every row type the sink holds. */
-export type MetricRow = CacheHookRow | CompressorUsage | HostCompactionRow | RequestRefusalRow | RulesRow | JudgmentRow;
+export type MetricRow =
+	| CacheHookRow
+	| CompressorUsage
+	| HostCompactionRow
+	| RequestRefusalRow
+	| RulesRow
+	| JudgmentRow
+	| StoreWriteRow
+	| StoreCloseRow;
 
 /** Bounds provider error text for diagnostics: control characters removed, at most 200 characters. */
 export function boundedProviderError(value: unknown): string | null {

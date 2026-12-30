@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createOptChat } from "../src/index.ts";
+import { METRICS_FILE } from "../src/metrics.ts";
 import { LEDGER_FILE } from "../src/system1/ledger.ts";
 import { startCompressorServer, type CompressorServer } from "./helpers/compressor-server.ts";
 import { openFakeHost, type FakeHost, type HostMessage, type Notice } from "./helpers/fake-host.ts";
@@ -174,6 +175,7 @@ describe("/optchat new", () => {
     expect(names.some((name) => name.startsWith("main/"))).toBe(true);
     expect(names.some((name) => name.startsWith("tree/"))).toBe(true);
     expect(names.some((name) => name.startsWith("images/"))).toBe(true);
+    const metrics = await readFile(join(directory, METRICS_FILE), "utf8");
 
     const notices = await runNew(host);
     const archives = await archivesOf(root);
@@ -186,7 +188,15 @@ describe("/optchat new", () => {
       type: "info",
     });
 
-    expect(await snapshot(archive!)).toEqual(before);
+    // The metrics file gains the archive's own close row; every other file keeps its bytes.
+    const archivedMetrics = await readFile(join(archive!, METRICS_FILE), "utf8");
+    expect(archivedMetrics.startsWith(metrics)).toBe(true);
+    const added = archivedMetrics.slice(metrics.length).trimEnd().split("\n").map((line) => JSON.parse(line));
+    expect(added).toEqual([expect.objectContaining({ type: "store-close", close: "archive", errors: 0 })]);
+    const after = await snapshot(archive!);
+    expect(before.delete(METRICS_FILE)).toBe(true);
+    expect(after.delete(METRICS_FILE)).toBe(true);
+    expect(after).toEqual(before);
     // Nothing of the old chat is left: the only file is the empty view snapshot every opened store commits.
     const fresh = await snapshot(directory);
     expect([...fresh.keys()].filter((key) => !key.endsWith("/"))).toEqual(["view.json"]);
