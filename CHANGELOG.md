@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.5 — 2026-12-30
 
 - **Failed store writes and closes now leave a record.** `metrics.jsonl` gets a `store-write` row when a log, summary or view write fails, and a `store-close` row when a store closes or is archived. The first holds the kind of write and a short error label. The second holds how many writes were unfinished, how long the close waited, and how many log files failed to close. Neither contains message text, summaries or file paths. Before this, a failure was only shown as a notice, so an unattended session left no trace of it.
 - **Local host tests work on Bun 1.5.0 again.** A test preload resolves OMP 18.10.3's source package-root imports before its legacy shims self-resolve; production imports and the CI-pinned Bun are unchanged.
