@@ -12,3 +12,40 @@ test('shutdown waits for outstanding usage even after host cancellation',async()
  const {Drain}=await import('../evals/continuation-live.ts');const drain=new Drain();const p=Promise.withResolvers<number>();
  drain.track(p.promise);let closed=false;const wait=drain.wait().then(()=>{closed=true});await Promise.resolve();expect(closed).toBe(false);p.resolve(1);await wait;expect(closed).toBe(true);
 });
+
+test('five delayed usage receipts settle after the compressor clients disconnect', async () => {
+ const { Drain } = await import('../evals/continuation-live.ts');
+ const { startCompressorServer } = await import('./helpers/compressor-server.ts');
+ const drain = new Drain(), meter = new Meter();
+ const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+ let calls = 0;
+ const server = await startCompressorServer([], async () => {
+  const settle = meter.reserve(1000, 512);
+  const pending = drain.track(release.promise.then(() => {
+   settle(0.001);
+   return 'summary';
+  }));
+  if (++calls === 5) started.resolve();
+  return pending;
+ });
+ const abort = new AbortController();
+ const clients = Promise.allSettled(Array.from({length:5}, () => fetch(
+  `${server.model.baseUrl}/chat/completions`,
+  {method:'POST',body:'{}',signal:abort.signal},
+ )));
+ try {
+  await started.promise;
+  abort.abort();
+  await clients;
+  expect(meter.pending).toBeGreaterThan(0);
+  const closed = drain.wait();
+  release.resolve();
+  await closed;
+  expect(meter.pending).toBeCloseTo(0, 10);
+  expect(meter.spent).toBeCloseTo(0.005, 10);
+ } finally {
+  abort.abort();
+  release.resolve();
+  await server.stop();
+ }
+});

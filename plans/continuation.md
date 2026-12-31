@@ -53,3 +53,9 @@ Two arm-blind agent reviews agreed on substantive scores. They differed on wheth
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.
 
 Validation: `bun test tests/continuation*.test.ts` (8 passed), `bun evals/continuation-live.ts --fixture` (three arms, zero spend), `bun run typecheck` passed. Revision 3 records the stop and the offline shutdown fix.
+
+### Pilot ledger follow-up (2026-12-31 UTC)
+
+Reconstructed each dispatch amount by subtracting all prior outstanding reservations from the logged pending total. All 78 receipts matched their spend deltas and fit their reservations. IDs 79–83 still lack receipts: $0.0456712 reserved, or $0.13575 including known usage. This is a planning estimate, not a provider bill or enforced maximum. No generation IDs were logged to reconcile these individually. The allocation stays closed.
+
+The loopback regression disconnects five concurrent clients, releases delayed synthetic receipts and verifies the drain settles all five. This does not test provider failures. Before another approved run, persist provider generation IDs when available and distinguish a missing receipt from a late one. Do not reuse this allocation.
