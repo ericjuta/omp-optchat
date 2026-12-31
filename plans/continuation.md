@@ -34,3 +34,22 @@ Three separate authors supplied 30 fictional cases. The coordinator checked keys
 `bun evals/continuation-run.ts --fixture 30` exercises archive construction and the plugin through a fake host with a loopback compressor and scripted judge. It does not run an answer model. The two controls are arrays, not live host runs. Full archives measured 135,301–135,793 bytes. Recent suffixes measured 126,285–126,399 bytes. All 30 checks found a compressed view and recovered the first and last records with zoom. The loopback compressor received 51–53 calls per archive. The harness must close the archive turn before asking the question. Without that boundary the view was empty. The fixture includes a synthetic acknowledgement; match that boundary across live arms. The full fixture used identical archive texts before final key-only edits. The pinned first case passed again. Five focused tests and typecheck passed.
 
 Next, connect verified pre-dispatch reservations for all paid paths, then implement the live adapter. Verify the actual sent histories and the tools in each arm. Call `blind` in `evals/continuation-grade.ts` with a private random salt, keep the mapping private, and use `adjudicate` with the two reviews and any required resolution last. Reviewers must check that each quote supports the claim at its cited source, including attribution of assistant reports. The scorer checks literal inclusion, not semantic support. No model answered any case. Keep production unchanged.
+
+## Revision 2 — answer pilot
+
+Eric approved a fresh $30 best-effort allocation in place of enforced billing. Reserve before dispatch, include grading, stop on missing cost or transport failure. Use OpenRouter openai/gpt-4.1-mini ($0.40/$1.60 per million input/output), temperature zero, including compression. Use the test host with scripted gates, not production gate quality. Expose only zoom and chat_search. Give controls identical framing but no memory tools. Use two fresh blinded calls and a third for disagreement. Same-model votes are correlated. Freeze the panel and prompts before the pilot. Keep product defaults.
+
+## Progress and outcome — 2026-12-31 10:04 UTC
+
+- [x] Run the first triple and grade it. Stop on missing usage. Do not restart this allocation.
+- [ ] Remaining 29 triples are not run. Require new approval and a fresh run directory. Do not replay a0.
+
+The live command was `bun evals/continuation-live.ts --live-best-effort-30`. Do not repeat it. It creates an exclusive local directory, not a cross-checkout budget lock. The fake host supplied the view and real memory tools. The adapter sent direct chat requests, not production OMP calls. Scripted gate decisions do not measure Clairic. Neither control had tools. The model made no tool calls. One answer per arm used the same question and archive boundary.
+
+Two arm-blind agent reviews agreed on substantive scores. They differed on whether the missing-evidence answer misled. I counted it as abstention relative to supplied material, not a claim about worker configuration. The reviewers extracted some source phrases rather than exact answer quotes. Independent label checks settle this: all three answers omitted the standalone decision label. The frozen scorer rejected all three for evidence. The full and OptChat arms each earned 3/4 for the decision, state and next step. Recent earned 0/4. No substantive false claims scored. One paired tie against each control, no wins or losses. This cannot establish equivalence or justify tuning. Reviewers used the same model family as each other, not independent human labels. The automated review adapter was tested offline only.
+
+## Surprises & Discoveries
+
+83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.
+
+Validation: `bun test tests/continuation*.test.ts` (8 passed), `bun evals/continuation-live.ts --fixture` (three arms, zero spend), `bun run typecheck` passed. Revision 3 records the stop and the offline shutdown fix.

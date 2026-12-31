@@ -44,7 +44,7 @@ export function pairOnly(body: Record<string, unknown>): string {
 /** `replies` scripts the first requests in arrival order. Later requests get `fallback(body)`, by default `SUMMARY`. */
 export async function startCompressorServer(
   replies: readonly (string | Response)[] = [],
-  fallback: (body: Record<string, unknown>) => string | Response = () => SUMMARY,
+  fallback: (body: Record<string, unknown>) => string | Response | Promise<string> = () => SUMMARY,
 ): Promise<CompressorServer> {
   const bodies: Array<Record<string, unknown>> = [];
   const server = Bun.serve({
@@ -58,7 +58,7 @@ export async function startCompressorServer(
       }
       const body = (await request.json()) as Record<string, unknown>;
       bodies.push(body);
-      const scripted = replies[bodies.length - 1] ?? fallback(body);
+      const scripted = replies[bodies.length - 1] ?? await fallback(body);
       return typeof scripted === "string" ? reply(String(body.model), scripted) : scripted;
     },
   });
