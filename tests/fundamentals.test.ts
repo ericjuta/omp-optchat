@@ -152,3 +152,12 @@ test('window omits undated rows, excludes end, and never returns arbitrary label
     expect(JSON.stringify(w)).not.toContain('sensitive');
   } finally { rmSync(dir, { force: true, recursive: true }); }
 });
+
+import { sourceScreen } from '../evals/fundamentals/source.ts';
+test('cold evidence lookup reports counts only at the historical cutoff', async () => {
+  const c = await sourceScreen([history()]);
+  expect(c.turns).toBe(1);
+  expect(c.correctRecord).toBe(1);
+  expect(c.literal).toBe(1);
+  expect(Object.values(c).every(Number.isSafeInteger)).toBe(true);
+});

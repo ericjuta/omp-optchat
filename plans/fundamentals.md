@@ -90,3 +90,8 @@ Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two id
 ### Revision 5 — offline integration preflight
 
 - [x] Rebuild two synthetic chats independently with `bun test tests/fundamentals-e2e.test.ts`. A responsive loopback compressor changes the rendered summary only when it receives the high-importance hint. The disabled arm sends no label questions. Both omit the filename but `chat_search` by known stem and `zoom` recover the original. An absent stem returns no IDs. This checks wiring, not discovery without a cue, merged trees or answer quality. Keep defaults. No real data or paid calls. All 37 fundamentals tests and typecheck passed.
+
+### Revision 6 — cold evidence lookup
+
+- [x] Run `bun evals/fundamentals/source.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62` twice. Check identical counts, original offsets and passage limits. No new manifests or reserve scoring.
+- Development: 0/17 target records from the user turn; post hoc answer-supplied check 7/17. See the report for limitations. No change to defaults. No paid calls.

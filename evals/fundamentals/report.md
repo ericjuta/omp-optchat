@@ -66,3 +66,11 @@ The second test linked prior steps through shared artifacts, such as paths in co
 First collect source-verified real tasks without selecting for a later identifier. Include changed instructions, open work, conflicts, multiple sources and questions with no answer. Require a specific next action or abstention and supporting evidence. Keep missing cases separate from invented canaries. Review ambiguous labels and privacy before freezing a new split by project. Use the existing reserve only after checking project overlap.
 
 Test whether a compact index of task state can select a source **without words from the answer**. Compare with A plus normal tool access. Separately test value scoring on and off, holding other gates fixed. Before any live run, obtain approval for the corpus, scorer, budget and stop rules. Compare paired correctness, misleading answers, evidence, total spend including unknowns, user wait and cache reads. Keep the 128,000-byte view, Clairic and all other production settings unchanged.
+
+## Cold source lookup (development diagnostic)
+
+We forced the production `gatherEvidence` selector to search the stored originals before each of 17 follow-ups. We used fresh in-memory readers with text and kind only, not live metadata, disk traversal or a model. The eight-passage, 16,384-byte tool allowance is separate from the view. This includes the turn excluded by the earlier view cap, so do not compare these rates as paired arms against the 16-turn screen.
+
+The unchanged user request returned 136 passages but **0/17** target records. After seeing this result we supplied the target identifier itself as a diagnostic. This recovered the exact identifier from the right record **7/17** times (first passage once). One result was incomplete in each run. Both runs of the final comparison matched. The second query leaks the answer by design and cannot count as a candidate.
+
+These probes select identifiers absent from the question but reused soon afterwards. Reuse does not establish need. This does not measure answer quality, agent query formulation, `chat_search`, or the Clairic extractor. Do not automatically inject these passages. Next, classify misses on synthetic known-item fixtures before considering another index; use independently reviewed continuation tasks for usefulness.
