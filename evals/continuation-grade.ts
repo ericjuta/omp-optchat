@@ -23,9 +23,11 @@ export function attribution(id:string,answer:string){
  if(!item||!answer.trim()) throw Error('invalid answer');
  const {full}=archive(id,item.story.messages);
  const index=new Map(full.map((record,i)=>[record.split(' ')[0].slice(1,-1),i]));
- const cited=[...new Set([...answer.matchAll(/\[([^\[\]]*)\]/g)].flatMap(m=>m[1].split(/[,\s]+/))
-  .filter(token=>/^[0-9a-f]{10}$/.test(token)).map(token=>index.get(token))
-  .filter((i):i is number=>i!==undefined))].sort((a,b)=>a-b);
+ const labelled=[...answer.matchAll(/\[([^\[\]]*)\]/g)].flatMap(m=>m[1].split(/[,\s]+/))
+  .filter(token=>/^[0-9a-f]{10}$/.test(token)).map(token=>index.get(token));
+ // A model may cite a record by its position instead of its label; that still shows it found the record.
+ const ordinal=[...answer.matchAll(/\[(\d{1,3})(?=[\]:,|\s])/g)].map(m=>Number(m[1]));
+ const cited=[...new Set([...labelled,...ordinal])].filter((i):i is number=>i!==undefined&&i>=0&&i<full.length).sort((a,b)=>a-b);
  const sources=item.story.messages.length;
  const quotes=[...answer.matchAll(/["“`]([^"”`\n]{12,})["”`]/g)].map(m=>m[1].trim())
   .map(quote=>({quote,indices:cited.filter(i=>i<sources&&item.story.messages[i].includes(quote))}));

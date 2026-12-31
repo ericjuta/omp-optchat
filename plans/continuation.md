@@ -88,6 +88,24 @@ Not run. The three-arm run above uses scripted gate decisions, so it cannot say 
 - **Pre-registration**: paired per-story comparison of coverage and of passes; report the judge call count, latency and cost; stop the whole arm on the first invalid answer set rather than retrying into a biased sample. Ceiling: $5, separate from the primary allocation.
 - **Limit**: same-family model judgement is not human labelling, and the scripted arm is a fair control only if the scripted decisions are plausible for these stories.
 
+## Revision 7 — coverage counted ordinal citations (2026-12-31 UTC)
+
+The secondary endpoint understated an arm when the answer cited a record by position instead of by label. Two answers in the saved set write `[2: "quote"]` or `[1|assistant: "quote"]`; the label parser only accepted the archive's ten-character hex label, so those answers scored zero coverage although they had found and quoted the right records.
+
+`attribution` now accepts a bracketed decimal position as a citation too, provided it falls inside the archive, and unions it with the label-derived indices. The pass gate is unchanged: it still requires the archive label the instruction asked for, so an ordinal-only answer fails the primary gate by the instruction and still counts for coverage.
+
+Measured both ways on the same 23 complete triples:
+
+| Endpoint | Labels only (before) | With ordinals (after) |
+| --- | --- | --- |
+| OptChat mean coverage | 0.667 | 0.750 |
+| Full mean coverage | 0.767 | 0.767 |
+| Recent mean coverage | 0.000 | 0.000 |
+| OptChat vs full (win/tie/loss) | 5 / 9 / 9 | 6 / 10 / 7 |
+| OptChat vs recent (win/tie/loss) | 21 / 2 / 0 | 23 / 0 / 0 |
+
+The defect cost the OptChat arm 8.3 coverage points and two losses against full, so it mattered: uncorrected, the arm looked clearly worse than the full transcript on retrieval. Full and recent are unaffected because neither ever cited by position in this set.
+
 ## Surprises & Discoveries
 
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.
