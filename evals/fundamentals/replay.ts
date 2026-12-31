@@ -45,6 +45,7 @@ export function compare(histories: Iterable<History>) {
   const results: Record<string, ReturnType<typeof table>> = {};
   const widths = Array.from({ length: 17 }, () => ({ available: 0, present: 0, lost: 0, gained: 0 }));
   const totals = { stores: 0, messages: 0, probes: 0, overBudget: 0, largeLeaves: 0, largeEchoes: 0,
+    largeTargets: 0, largeTargetsPresent: 0, shortTargets: 0, shortTargetsPresent: 0,
     mergeSourcesOver512: 0, mergeSources: 0, missingContinuation: 0, canaryLeaks: 0 };
   for (const h of histories) {
     totals.stores++;
@@ -72,7 +73,7 @@ export function compare(histories: Iterable<History>) {
       validate(source, p);
       const contexts = allocate(source, p.query);
       const all = { ...contexts, F: timeline(source, contexts.B, cap) };
-      const available = (c: Context) => p.targets.every(t => hit(c.pieces, t));
+      const available = (c: Context) => p.targets.every(t => hit(c.pieces, t, source.messages[t.id]!.text));
       check(all.A && all.A.bytes === cap);
       const baseline = available(all.A);
       if (p.category !== 'continuation') for (const t of p.targets) {
@@ -84,6 +85,12 @@ export function compare(histories: Iterable<History>) {
           const level = widths[l]!;
           level.available++;
           const present = hit([{ start, n, text }], t);
+          if (l === 0) {
+            const m = source.messages[t.id]!;
+            const large = Buffer.byteLength(`${m.kind}: ${m.text}`) > 512;
+            totals[large ? 'largeTargets' : 'shortTargets']++;
+            if (present) totals[large ? 'largeTargetsPresent' : 'shortTargetsPresent']++;
+          }
           if (present) level.present++;
           if (previous && !present) level.lost++;
           if (previous === false && present) level.gained++;

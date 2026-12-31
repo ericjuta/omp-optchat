@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { check, distinct, hash, load, pin, read, type Snapshot } from './snapshot.ts';
 import { probes } from './probes.ts';
 
@@ -40,13 +40,23 @@ export function freeze(dirs: string[]) {
   return { corpus, counts };
 }
 
+// The manifest contains private paths. Only write it to a dedicated ignored directory.
+export function privateOutput(output: string) {
+  check(resolve('.') === resolve(import.meta.dir, '../..'));
+  check(/^\.verify\/fundamentals-[a-zA-Z0-9_-]+\/index\.json$/.test(output));
+  const parent = dirname(resolve(output));
+  check(realpathSync(parent) === parent && (statSync(parent).mode & 0o077) === 0);
+  return resolve(output);
+}
+
 if (import.meta.main) {
   try {
     const [root, output] = process.argv.slice(2);
     check(root && output && process.argv.length === 4);
+    const destination = privateOutput(output);
     const { corpus, counts } = freeze(discover(realpathSync(root)));
     const bytes = JSON.stringify(corpus);
-    writeFileSync(output, bytes, { flag: 'wx', mode: 0o600 });
+    writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 });
     console.log(JSON.stringify({ ...counts, digest: hash(bytes) }));
   } catch {
     console.error('Freeze failed. Check the local agent root, sample and new private output path.');

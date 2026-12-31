@@ -11,8 +11,16 @@ export type Probe = {
 };
 const identifier = /(?<![\w.-])(?:--[a-z][a-z0-9-]{4,48}|v?\d{1,3}\.\d{1,3}\.\d{1,4}|[a-zA-Z][\w.-]{2,55}\.(?:tsx?|py|rs|go|md|js|toml|yaml|jsonl?))(?![\w-]|\.\w)/g;
 const terms = (s: string) => new Set(s.match(identifier) ?? []);
-export function hit(pieces: Piece[], target: Target) {
-  return pieces.some(p => p.start <= target.id && target.id < p.start + p.n && terms(p.text).has(target.literal));
+export function hit(pieces: Piece[], target: Target, original?: string) {
+  return pieces.some(p => {
+    if (p.start > target.id || target.id >= p.start + p.n || !terms(p.text).has(target.literal)) return false;
+    if (p.originalOffset === undefined) return true;
+    // A passage can begin inside `11.2.3` and look like `1.2.3`. Match on the uncut source too.
+    const offset = p.originalOffset;
+    check(original !== undefined && p.n === 1 && original.startsWith(p.text, offset));
+    return Array.from(original.matchAll(identifier)).some(m => m[0] === target.literal &&
+      m.index >= offset && m.index + m[0].length <= offset + p.text.length);
+  });
 }
 
 function cue(text: string, literal: string) {
@@ -86,27 +94,41 @@ export function probes({ messages }: Pick<History, 'messages'>): Probe[] {
   return output;
 }
 
-/** Historical continuation control: approximate a fixed-width historical view. Never use a later node. */
+/** Replay a settled append at a time using stored parents. Actual background completion order is unknown. */
 export function prefix(h: History, end: number): History {
   check(Number.isInteger(end) && end > 0 && end <= h.messages.length);
   if (end === h.messages.length) return h;
   const nodes = new Map<string, string>();
   const view: Piece[] = [];
-  // Build from the prefix alone. Approximate a settled view by coarsening at fixed widths until it fits.
+  // Build from the prefix alone. Do not use the final view to select a past layout.
   for (let n = 1; n <= end; n *= 2) for (let start = 0; start + n <= end; start += n) {
     const key = `${start}:${n}`;
     const text = h.nodes.get(key);
     if (text !== undefined) nodes.set(key, text);
   }
-  let width = 1;
-  while (width * 128 < end) width *= 2;
-  for (let start = 0; start < end;) {
-    let n = width;
-    while (n > 1 && (start % n !== 0 || !nodes.has(`${start}:${n}`))) n /= 2;
-    const text = nodes.get(`${start}:${n}`);
+  let bytes = 0, compacting = false;
+  for (let start = 0; start < end; start++) {
+    const text = nodes.get(`${start}:1`);
     check(text !== undefined);
-    view.push({ start, n, text });
-    start += n;
+    view.push({ start, n: 1, text });
+    bytes += Buffer.byteLength(text);
+    if (!compacting && bytes <= 128_000) continue;
+    // Mirror src/memory.ts coarsen: measure node text, not serialized line labels.
+    while (bytes > 64_000) {
+      let best = -1, due = -1;
+      for (let j = 0; j + 1 < view.length; j++) {
+        const a = view[j]!, b = view[j + 1]!;
+        if (a.n !== b.n || a.start % (2 * a.n) || !nodes.has(`${a.start}:${2 * a.n}`)) continue;
+        const age = (start + 1 - (b.start + b.n - 1)) / b.n;
+        if (age > due) { best = j; due = age; }
+      }
+      if (best === -1) break;
+      const a = view[best]!, b = view[best + 1]!;
+      const parent = nodes.get(`${a.start}:${2 * a.n}`)!;
+      bytes += Buffer.byteLength(parent) - Buffer.byteLength(a.text) - Buffer.byteLength(b.text);
+      view.splice(best, 2, { start: a.start, n: 2 * a.n, text: parent });
+    }
+    compacting = bytes > 64_000;
   }
   return { nodes, view, messages: h.messages.slice(0, end) };
 }

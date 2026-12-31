@@ -4,6 +4,12 @@ import { discover } from './freeze.ts';
 import { check, read } from './snapshot.ts';
 import { telemetry } from './telemetry.ts';
 
+function utc(text: unknown) {
+  if (typeof text !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(text)) return NaN;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === text.replace(/(\d\d:\d\d:\d\d)Z$/, '$1.000Z') ? ms : NaN;
+}
+
 /** Rows outside this interval and rows without an explicit UTC timestamp never enter the audit. */
 export function windowed(dirs: string[], from: number, until: number) {
   check(Number.isFinite(from) && from < until && Number.isFinite(until));
@@ -20,7 +26,7 @@ export function windowed(dirs: string[], from: number, until: number) {
         if (!line) continue;
         let row;
         try { row = JSON.parse(line); } catch { coverage.invalid++; continue; }
-        const at = typeof row?.at === 'string' && row.at.endsWith('Z') ? Date.parse(row.at) : NaN;
+        const at = utc(row?.at);
         if (!Number.isFinite(at)) { coverage.invalid++; continue; }
         if (at < from || at >= until) { coverage.outside++; continue; }
         coverage.matched++;
@@ -43,7 +49,7 @@ if (import.meta.main) {
   try {
     const [root, from, until] = process.argv.slice(2);
     check(root && from?.endsWith('Z') && until?.endsWith('Z'));
-    console.log(JSON.stringify(windowed(discover(realpathSync(root)), Date.parse(from), Date.parse(until))));
+    console.log(JSON.stringify(windowed(discover(realpathSync(root)), utc(from), utc(until))));
   } catch {
     console.error('Audit failed. Supply an agent root and UTC start and end.');
     process.exitCode = 1;

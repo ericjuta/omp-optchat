@@ -73,7 +73,7 @@ function* chunks(text: string) {
       if (space >= 0) end -= tail.length - space - 1;
       else if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
     }
-    yield text.slice(i, end);
+    yield { passage: text.slice(i, end), offset: i };
     i = end;
   }
 }
@@ -91,7 +91,7 @@ function candidates(messages: RecordText[], query: string) {
   let seed = 0x6d2b79f5;
   for (const [start, { text, kind }] of messages.entries()) {
     const label = bytes(`\n[original ${start} ${kind}]\n`);
-    for (const passage of chunks(text)) {
+    for (const { passage, offset } of chunks(text)) {
       const lower = passage.toLowerCase();
       const hits = terms.filter(t => lower.includes(t));
       for (const t of hits) frequency.set(t, (frequency.get(t) ?? 0) + 1);
@@ -104,7 +104,7 @@ function candidates(messages: RecordText[], query: string) {
       }
       // Fixed-seed LCG: one draw per source chunk, never per query hit.
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      pool.push({ start, text: passage, label, hits, importance, cue, random: seed, relevance: 0, match: -1 });
+      pool.push({ start, offset, text: passage, label, hits, importance, cue, random: seed, relevance: 0, match: -1 });
     }
   }
   // Each distinct term votes once per chunk. Center a partial last passage
@@ -135,9 +135,9 @@ function matchOffset(text: string, term: string) {
   return -1;
 }
 
-function excerpt(text: string, room: number, focus: number): string {
+function excerpt(text: string, room: number, focus: number) {
   const size = bytes(text);
-  if (size <= room) return text;
+  if (size <= room) return { text, start: 0 };
   const center = focus < 0 ? size : bytes(text.slice(0, focus));
   let skip = Math.min(size - room, center - Math.floor(room / 3));
   let start = 0, length = 0;
@@ -152,7 +152,7 @@ function excerpt(text: string, room: number, focus: number): string {
       length += ch.length;
     }
   }
-  return text.slice(start, start + length);
+  return { text: text.slice(start, start + length), start };
 }
 
 export function allocate(h: History, query: string): Record<'A'|'B'|'C'|'D'|'E'|'R', Context | null> {
@@ -181,9 +181,9 @@ export function allocate(h: History, query: string): Record<'A'|'B'|'C'|'D'|'E'|
       if (size === limit) break;
       const room = limit - size - c.label;
       if (room <= 0) continue;
-      const text = excerpt(c.text, room, focus ? c[focus] : -1);
+      const { text, start } = excerpt(c.text, room, focus ? c[focus] : -1);
       if (!text) continue;
-      pieces.push({ start: c.start, n: 1, text });
+      pieces.push({ start: c.start, n: 1, text, originalOffset: c.offset + start });
       size += c.label + bytes(text);
     }
     return { pieces, bytes: size, prefixBytes: base.bytes };

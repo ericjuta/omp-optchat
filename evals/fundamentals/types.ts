@@ -1,6 +1,6 @@
 /** Offline only. No case label or answer is an input to a context policy. */
 export type RecordText = { kind: 'user' | 'talk' | 'tool' | 'echo' | 'note' | 'work'; text: string };
-export type Piece = { start: number; n: number; text: string };
+export type Piece = { start: number; n: number; text: string; originalOffset?: number };
 export type History = {
   messages: RecordText[];
   view: Piece[];

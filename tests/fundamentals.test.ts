@@ -6,6 +6,8 @@ import { distinct, hash, load, pin } from '../evals/fundamentals/snapshot.ts';
 import { compare, development } from '../evals/fundamentals/replay.ts';
 import { hit, prefix, probes } from '../evals/fundamentals/probes.ts';
 import { windowed } from '../evals/fundamentals/window.ts';
+import { expand, followup } from '../evals/fundamentals/followup.ts';
+import { privateOutput } from '../evals/fundamentals/freeze.ts';
 import type { History } from '../evals/fundamentals/types.ts';
 
 function history(): History {
@@ -30,12 +32,47 @@ function history(): History {
   return { messages, view, nodes };
 }
 
+test('query expansion uses only bounded prior dialogue, not tool text or future turns', () => {
+  const h = history();
+  h.messages[97] = { kind: 'talk', text: 'specialized staging widget' };
+  h.messages[98] = { kind: 'echo', text: 'omitted' };
+  expect(expand('why', h.messages.slice(0, 99))).toBe('why detail specialized staging widget');
+  const r = followup([h]);
+  expect(r.eligible).toBe(1);
+  expect(r.changed).toBe(1);
+  expect(r.expanded - r.control).toBe(r.wonVsControl - r.lostVsControl);
+});
+
 test('exact identifiers require the correct range and token boundaries', () => {
   const target = { id: 4, literal: '1.2.3' };
   const found = (text: string, start = 4) => hit([{ start, n: 4, text }], target);
   expect(found('1.2.30 11.2.3 1.2.3-beta 1.2.3.4')).toBeFalse();
   expect(found('1.2.3', 0)).toBeFalse();
   expect(found('use 1.2.3.')).toBeTrue();
+  const original = '11.2.3 then 1.2.3';
+  const passage = { start: 4, n: 1, text: '1.2.3' };
+  expect(hit([{ ...passage, originalOffset: 1 }], target, original)).toBeFalse();
+  expect(hit([{ ...passage, originalOffset: 12 }], target, original)).toBeTrue();
+});
+
+test('historical control preserves leaves until the 128k node-text limit, then merges to 64k', () => {
+  const h = history();
+  const text = 'x'.repeat(512);
+  h.nodes.clear(); // Only the pair summaries in this fixture are built.
+  h.messages = Array.from({ length: 252 }, () => ({ kind: 'echo', text }));
+  for (let i = 0; i < 252; i++) h.nodes.set(`${i}:1`, text);
+  for (let i = 0; i < 252; i += 2) h.nodes.set(`${i}:2`, 'parent');
+  expect(prefix(h, 129).view).toHaveLength(129);
+  expect(prefix(h, 250).view).toHaveLength(250);
+  const after = prefix(h, 251).view;
+  expect(after[0]!.n).toBe(2);
+  expect(after.reduce((n, p) => n + Buffer.byteLength(p.text), 0)).toBeLessThanOrEqual(64_000);
+  expect(after.reduce((n, p) => n + p.n, 0)).toBe(251);
+});
+
+test('freeze refuses tracked destinations and traversal', () => {
+  expect(() => privateOutput('evals/fundamentals/private.json')).toThrow();
+  expect(() => privateOutput('.verify/fundamentals-t/../../index.json')).toThrow();
 });
 
 test('deterministic masked probes and real continuation exclude all future records', () => {
@@ -99,10 +136,10 @@ test('window omits undated rows, excludes end, and never returns arbitrary label
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'fundamentals-')));
   try {
     const at = new Date(100).toISOString();
-    writeFileSync(join(dir, 'metrics.jsonl'), [ {}, { at, type: 'store-write', error: 'sensitive' },
+    writeFileSync(join(dir, 'metrics.jsonl'), [ {}, { at: '1970-01-01Z' }, { at: '2026-02-30T00:00:00Z' }, { at, type: 'store-write', error: 'sensitive' },
       { at, type: 'store-close', errors: 1 }, { at: new Date(101).toISOString() } ].map(row => JSON.stringify(row)).join('\n'));
     const w = windowed([dir], 100, 101);
-    expect(w.coverage).toMatchObject({ invalid: 1, outside: 1, matched: 2 });
+    expect(w.coverage).toMatchObject({ invalid: 3, outside: 1, matched: 2 });
     expect(w.storage).toEqual({ writesFailed: 1, closes: 1, closesWithErrors: 1 });
     expect(JSON.stringify(w)).not.toContain('sensitive');
   } finally { rmSync(dir, { force: true, recursive: true }); }

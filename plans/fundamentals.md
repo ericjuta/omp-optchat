@@ -11,12 +11,17 @@ Find which old engineering details disappear and whether a different allocation 
 - [x] (2026-12-31 00:07Z) Identify persisted views, history and comparison scope.
 - [x] (2026-12-31 00:10Z) Freeze private inputs and split by history before comparison. The file digest below locks inputs and probe selection.
 - [x] (2026-12-31 00:12Z) Implement the allocation controls and text-free telemetry. Fixture tests pass.
-- [ ] Compare allocations and measure loss by level. Verify isolation and byte counts.
-- [ ] Record outcomes and decide whether to propose a live test.
+- [x] (2026-12-31 00:15Z) Compare allocations and measure loss by level. Two runs of 9536402 matched.
+- [x] (2026-12-31 00:16Z) Test one change to the query on the same 17 continuation cases. Leave the reserve alone.
+- [x] (2026-12-31 00:22Z) Correct the historical control and clip matcher after review. Restrict manifest creation and timestamp parsing. Repeat both comparisons. Record the rejection in `evals/fundamentals/report.md`.
 
 ## Surprises & Discoveries
 
 The checkout has no prior real40 snapshots. The local inventory has 113 view files, including ten histories over 6,800 messages. Do not rebuild or edit existing evals.
+
+With cues from the answer neighborhood, lexical retrieval found all identifiers on 157/158 probes. With a real next user turn, it found 0/17 versus the prefix control's 1/17. These are different tasks. The real-turn set is too small for a conclusion about usefulness.
+
+Review found that a fixed-width control merged even short histories. Settled byte-based reconstruction changes the real-turn result to 1/16 vs 2/16. One more case exceeds the serialized cap. It does not change the decision.
 
 ## Decision Log
 
@@ -24,9 +29,11 @@ Decision (2026-12-31, maintainer): test static evidence availability first. The 
 
 Decision (2026-12-31, maintainer, before comparing development cases): use exact recovery of all requested source identifiers in their own ranges. Keep queries with words sampled from the answer's neighborhood separate from actual user turns. Exclude the missing canary from positive counts. The canary tests leakage, not abstention. Reserve 22 stores unscored. Positive results on generated cues alone are not grounds for a paid comparison. Require a net gain on real continuation probes as well as cued probes, and more improving than regressing stores on each, before proposing a provider run. This is a screening decision, not a hard gate for shipping.
 
+Decision (2026-12-31, maintainer, after the development screen): test one exploratory change to D on those 17 follow-ups. Append up to 40 terms from the last two user or assistant texts within eight previous messages to the search query only. They cannot include the target occurrence, which must be at least 32 records old. Keep the same ranker and bytes. Reject without a net gain over both A and D. Even a gain here needs a fresh task benchmark, not a default change.
+
 ## Outcomes & Retrospective
 
-In progress. Offline selection is not deployment approval.
+No candidate passed. Of 184 targeted identifiers in long inputs, only six appeared in the first summary. This is a narrow literal test. It does not show how well a model could continue work with tools. Adding recent dialogue to the search query did not help. Preserve the 22 unscored histories. Before a live comparison, build and review independent task labels by project, including supersession, abstention and multi-source work. No deployment, provider spend or change to the current gates.
 
 ## Context and Orientation
 
@@ -40,9 +47,11 @@ Milestone 1: add a read-only loader, private corpus freeze and hard lexical prob
 
 Run `bun test tests/fundamentals*.test.ts` and `bun run typecheck` at the repository root. Expect passing fixtures and no diagnostics. For a new sample, use a trusted, private local agent root. Supply a new output directory and use the digest printed by freeze. The example audit interval is inclusive at the start and exclusive at the end.
 
+    mkdir -p .verify
     mkdir -m 700 .verify/fundamentals-v1
     bun evals/fundamentals/freeze.ts ~/.omp/agent .verify/fundamentals-v1/index.json
     bun evals/fundamentals/replay.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
+    bun evals/fundamentals/followup.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
     bun evals/fundamentals/window.ts ~/.omp/agent 2026-12-27T13:01:00Z 2026-12-31T00:00:00Z
 
 The existing manifest pins paths, view ranges and file prefixes, not copies of raw chats. The replay checks its digest, loads development stores only and checks each probe set. It must fail if source bytes change. `window.ts` separately aggregates dated metric rows, not necessarily from the same stores. Re-run the replay twice and use `cmp` on redirected outputs. Expect identical counts.
@@ -59,8 +68,14 @@ Use only new private directories outside Git or under ignored `.verify/`. Do not
 
 Base: v0.19.5. Keep raw logs, paths and private questions out of public artifacts.
 
+Validation: 24 focused tests passed and typecheck passed. Two corrected replays and two query follow-ups matched byte for byte. The full unit run timed out before the review changes. Do not count it as a pass.
+
 ## Interfaces and Dependencies
 
 `evals/fundamentals/types.ts` defines History (messages, view, stored nodes) and Context (pieces, serialized bytes, stable prefix bytes). A piece associates text with a contiguous source range. Use Bun and Node built-ins only.
 
 Revision 1: define the offline comparison and constraints before running it.
+
+Revision 2: investigate why the cues did not generalize. Specify the one-variable follow-up before seeing its outcome.
+
+Revision 3: correct the historical replay and boundary checks, record the rejected query change, and close the offline screen without using the reserve.
