@@ -158,6 +158,8 @@ test('cold evidence lookup reports counts only at the historical cutoff', async 
   const c = await sourceScreen([history()]);
   expect(c.turns).toBe(1);
   expect(c.correctRecord).toBe(1);
+  expect(c.anyRecord).toBe(1);
+  expect(c.noOverlap + c.overlapMiss + c.incompleteMiss + c.literal).toBe(c.turns);
   expect(c.literal).toBe(1);
   expect(Object.values(c).every(Number.isSafeInteger)).toBe(true);
 });

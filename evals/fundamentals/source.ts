@@ -1,13 +1,13 @@
 import { readTextPage } from '../../src/archive.ts';
 import { gatherEvidence, EVIDENCE_BYTES, EVIDENCE_PASSAGES } from '../../src/system1/evidence.ts';
 import { development } from './replay.ts';
-import { probes, hit } from './probes.ts';
+import { probes, hit, terms } from './probes.ts';
 import { check } from './snapshot.ts';
 import type { History } from './types.ts';
 
 // Force a cold lookup. This tests passage selection, not whether a model calls the tool.
 export async function sourceScreen(histories: Iterable<History>, oracle = false) {
-  const counts = { turns: 0, incomplete: 0, passages: 0, bytes: 0, correctRecord: 0, literal: 0, first: 0 };
+  const counts = { turns: 0, incomplete: 0, passages: 0, bytes: 0, correctRecord: 0, literal: 0, first: 0, anyRecord: 0, repeated: 0, distinctRecords: 0, noOverlap: 0, overlapMiss: 0, incompleteMiss: 0, saturatedEarlier: 0 };
   for (const h of histories) for (const p of probes(h)) {
     if (p.category !== 'continuation') continue;
     const result = await gatherEvidence({ sourceIdentity: {}, page(id, offset, bytes) {
@@ -32,7 +32,23 @@ export async function sourceScreen(histories: Iterable<History>, oracle = false)
     counts.bytes += bytes;
     counts.correctRecord += Number(pieces.some(r => r.start === target.id));
     const original = h.messages[target.id]!.text;
-    counts.literal += Number(hit(pieces, target, original));
+    const exact = hit(pieces, target, original);
+    const any = pieces.some(piece => hit([piece], { ...target, id: piece.start }, h.messages[piece.start]!.text));
+    check(!exact || any);
+    counts.anyRecord += Number(any);
+    counts.distinctRecords += new Set(pieces.map(piece => piece.start)).size;
+    counts.repeated += Number(h.messages.slice(0, p.end).some((m, id) => id !== target.id && terms(m.text).has(target.literal)));
+    if (!exact) {
+      const lower = original.toLowerCase();
+      if (result.complete && result.terms.length > 0 && pieces.length === EVIDENCE_PASSAGES &&
+          pieces.every(r => r.start < target.id && result.terms.every(t => r.text.toLowerCase().includes(t)))) {
+        counts.saturatedEarlier++;
+      }
+      if (!result.complete) counts.incompleteMiss++;
+      else if (result.terms.some(term => lower.includes(term))) counts.overlapMiss++;
+      else counts.noOverlap++;
+    }
+    counts.literal += Number(exact);
     counts.first += Number(hit(pieces.slice(0, 1), target, original));
   }
   return counts;

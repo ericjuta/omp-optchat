@@ -95,3 +95,7 @@ Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two id
 
 - [x] Run `bun evals/fundamentals/source.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62` twice. Check identical counts, original offsets and passage limits. No new manifests or reserve scoring.
 - Development: 0/17 target records from the user turn; post hoc answer-supplied check 7/17. See the report for limitations. No change to defaults. No paid calls.
+
+### Revision 7 — cold lookup attribution
+
+- [x] Extended source.ts with aggregate overlap, duplicate and earlier full-term saturation checks. Two development runs matched; 38 focused tests and typecheck passed. Nine of nine complete answer-supplied misses saturated the passage limit with earlier all-term matches. Six unchanged requests had no target term overlap. See the report for limits. No reserve access, provider calls or production edits.

@@ -74,3 +74,11 @@ We forced the production `gatherEvidence` selector to search the stored original
 The unchanged user request returned 136 passages but **0/17** target records. After seeing this result we supplied the target identifier itself as a diagnostic. This recovered the exact identifier from the right record **7/17** times (first passage once). One result was incomplete in each run. Both runs of the final comparison matched. The second query leaks the answer by design and cannot count as a candidate.
 
 These probes select identifiers absent from the question but reused soon afterwards. Reuse does not establish need. This does not measure answer quality, agent query formulation, `chat_search`, or the Clairic extractor. Do not automatically inject these passages. Next, classify misses on synthetic known-item fixtures before considering another index; use independently reviewed continuation tasks for usefulness.
+
+### Where cold lookup misses
+
+Two development replays agreed. Of 17 unchanged requests, six complete misses shared no normalized substring term with the target record, ten shared at least one, and one lookup was incomplete. Two complete misses filled all eight slots with earlier passages containing every query term. Changing the tie-break alone cannot solve the no-overlap cases.
+
+With the answer supplied, **all nine complete misses** filled all eight slots with earlier passages containing every normalized term. The index scores term presence and breaks ties by ascending source ID and offset. It does not reward the intact identifier. This explains how term matches can crowd out the source without an indexing failure. One additional lookup was incomplete. No other returned record rescued a literal in either arm: the probe construction requires a unique earlier owner, so this is a consistency check, not independent evidence.
+
+Next test intact identifier preference on explicitly cued requests with ambiguous distractors. Do not extrapolate to uncued continuations or use answers as production queries.
