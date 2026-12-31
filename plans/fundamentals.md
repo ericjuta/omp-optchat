@@ -8,6 +8,8 @@ Find which old engineering details disappear and whether a different allocation 
 
 ## Progress
 
+- [x] (2026-12-31 00:46Z) Round two: compare first compression and task links twice. Document the proposed gate experiment and six calibration tasks. Reserve histories remain unscored.
+
 - [x] (2026-12-31 00:07Z) Identify persisted views, history and comparison scope.
 - [x] (2026-12-31 00:10Z) Freeze private inputs and split by history before comparison. The file digest below locks inputs and probe selection.
 - [x] (2026-12-31 00:12Z) Implement the allocation controls and text-free telemetry. Fixture tests pass.
@@ -24,6 +26,8 @@ With cues from the answer neighborhood, lexical retrieval found all identifiers 
 Review found that a fixed-width control merged even short histories. Settled byte-based reconstruction changes the real-turn result to 1/16 vs 2/16. One more case exceeds the serialized cap. It does not change the decision.
 
 ## Decision Log
+
+Round two (2026-12-31, before replay): $0. Reuse development only. Reject a state index exceeding the matched budget or failing to improve on both the settled control and query ranking on real turns. Even a win is exploratory on this reused sample. Measure identifier gains, losses and displaced summary text in tool results separately. A literal gain cannot justify replacing prose. No live test until independent labels, privacy review and fresh spend approval.
 
 Decision (2026-12-31, maintainer): test static evidence availability first. The previous real retention control was correct on 56/56 trials. A new search test needs room to improve. Use $0 and no provider. Do not change live defaults or scoring for any past experiment.
 
@@ -53,6 +57,7 @@ Run `bun test tests/fundamentals*.test.ts` and `bun run typecheck` at the reposi
     bun evals/fundamentals/replay.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
     bun evals/fundamentals/followup.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
     bun evals/fundamentals/window.ts ~/.omp/agent 2026-12-27T13:01:00Z 2026-12-31T00:00:00Z
+    bun evals/fundamentals/round2.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
 
 The existing manifest pins paths, view ranges and file prefixes, not copies of raw chats. The replay checks its digest, loads development stores only and checks each probe set. It must fail if source bytes change. `window.ts` separately aggregates dated metric rows, not necessarily from the same stores. Re-run the replay twice and use `cmp` on redirected outputs. Expect identical counts.
 
@@ -79,3 +84,5 @@ Revision 1: define the offline comparison and constraints before running it.
 Revision 2: investigate why the cues did not generalize. Specify the one-variable follow-up before seeing its outcome.
 
 Revision 3: correct the historical replay and boundary checks, record the rejected query change, and close the offline screen without using the reserve.
+
+Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two identical runs: task links 1/16 vs 2/16 control. Literal retention rose from 15.5% to 49.2% at the expense of 31.9% of original summary bytes. Neither result supports adoption. Typecheck and 36 focused tests passed. See `evals/fundamentals/tasks.md` and `evals/fundamentals/value-plan.md` before designing a new trial. Neither proposal authorizes spend.

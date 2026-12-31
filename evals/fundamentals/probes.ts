@@ -10,7 +10,7 @@ export type Probe = {
   end: number;
 };
 const identifier = /(?<![\w.-])(?:--[a-z][a-z0-9-]{4,48}|v?\d{1,3}\.\d{1,3}\.\d{1,4}|[a-zA-Z][\w.-]{2,55}\.(?:tsx?|py|rs|go|md|js|toml|yaml|jsonl?))(?![\w-]|\.\w)/g;
-const terms = (s: string) => new Set(s.match(identifier) ?? []);
+export const terms = (s: string) => new Set(s.match(identifier) ?? []);
 export function hit(pieces: Piece[], target: Target, original?: string) {
   return pieces.some(p => {
     if (p.start > target.id || target.id >= p.start + p.n || !terms(p.text).has(target.literal)) return false;

@@ -53,6 +53,14 @@ From Dec 27, 2026 at 13:01 UTC until Dec 31 at 00:00 UTC, 105 of 113 directories
 - We saw no request refusals, no write failures and four close records without errors. There were 27 host compactions, four with `anchor-not-kept`. Outage rescue calls lack an explicit label. Do not infer that rescue never ran or that four closes establish reliability.
 - In the separate development sample, 28,659 of 46,152 records over 512 bytes were tool results. Of 101,395 stored parent nodes with both inputs, 75,936 had combined inputs over 512 bytes. Those counts indicate where to investigate, not how many provider calls could safely be eliminated.
 
+## Second screen: first summaries and task links
+
+We reused the 37 development histories, not the reserve. Two deterministic runs matched. The first test packed complete source lines with missing identifiers into the existing byte budget of each long tool result's summary. It kept a prefix of the original prose where space allowed. Unlike the earlier rare-identifier sample, this counts every distinct matching identifier once per source message.
+
+Across 28,659 long results, 13,834 summaries changed. Recovery increased from 18,144 to 57,621 of 117,066 identifiers (15.5% to 49.2%). The variant gained 46,237 and lost 6,760. It displaced 3,190,916 of 10,008,708 summary bytes. That is displaced text, not a measure of lost meaning. This test favors the very identifiers the algorithm selects. It does not measure later merges or answers. **Do not replace prose.** Test an auxiliary index instead.
+
+The second test linked prior steps through shared artifacts, such as paths in commands and their nearby results. It used the same byte cap as the control. It recovered 1/16 targets, tied lexical retrieval on every case and lost one against the settled control (2/16). One other turn exceeded the cap. Reject the change. Do not use these turns to tune another ranking rule.
+
 ## Next experiment
 
 First collect source-verified real tasks without selecting for a later identifier. Include changed instructions, open work, conflicts, multiple sources and questions with no answer. Require a specific next action or abstention and supporting evidence. Keep missing cases separate from invented canaries. Review ambiguous labels and privacy before freezing a new split by project. Use the existing reserve only after checking project overlap.

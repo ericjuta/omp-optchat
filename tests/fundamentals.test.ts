@@ -8,6 +8,7 @@ import { hit, prefix, probes } from '../evals/fundamentals/probes.ts';
 import { windowed } from '../evals/fundamentals/window.ts';
 import { expand, followup } from '../evals/fundamentals/followup.ts';
 import { privateOutput } from '../evals/fundamentals/freeze.ts';
+import { roundTwo } from '../evals/fundamentals/round2.ts';
 import type { History } from '../evals/fundamentals/types.ts';
 
 function history(): History {
@@ -31,6 +32,13 @@ function history(): History {
   for (let n = 2; n <= 128; n *= 2) for (let i = 0; i < 128; i += n) nodes.set(`${i}:${n}`, 'coarse');
   return { messages, view, nodes };
 }
+
+test('second screen compares the same cut and returns counts only', () => {
+  const result = roundTwo([history()]);
+  expect(result.turns.eligible).toBe(1);
+  expect(result.turns.state - result.turns.control).toBe(result.turns.winsVsControl - result.turns.lossesVsControl);
+  expect(JSON.stringify(result)).not.toMatch(/zulu|AFTER_QUERY|specialized/);
+});
 
 test('query expansion uses only bounded prior dialogue, not tool text or future turns', () => {
   const h = history();
