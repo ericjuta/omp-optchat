@@ -2,7 +2,7 @@
 
 ## 0.19.10 — 2026-12-31
 
-- A `summary-failed` or `settle-timeout` refusal row now carries `settle`: how many stand-in calls the wait made, how many leaves they finished, and the compressor pause still in force. The 16 settlement refusals recorded on this host all fell in compressor-outage windows (codex-lb degraded mode, rate limits, invalid status), and the row could not say whether the main model had been asked to stand in, so an outage now reads from counters instead of guesswork. The two `turn-missing` refusals are a different path and carry no `settle`.
+- A `summary-failed` or `settle-timeout` refusal row now carries `settle`: how many stand-in calls the wait made, how many leaves they finished, and the compressor pause still in force. The 16 settlement refusals recorded on this host happened close in time to compressor provider errors (codex-lb degraded mode, rate limits, invalid status). That overlap does not prove the cause, and the row could not say whether the main model had been asked to stand in; the counters now record that. The two `turn-missing` refusals are a different path and carry no `settle`.
 - Nothing about when a turn is refused changed: an unsummarized turn is still never sent.
 
 ## 0.19.9 — 2026-12-31
@@ -11,7 +11,7 @@
 
 ## 0.19.8 — 2026-12-31
 
-- **A gate's cost is now measured in prompt bytes, not only judge fees.** `metrics.jsonl` gets a `gate-bytes` row for every assembled request: the view's own bytes, how many standing rules were carried and the size of their `<rules>` block, and the `<prefetch>` block's size, `0` when that gate did not contribute. Sizes only, never text. Until now the recorded gate cost was the judge fee alone, which on this host's telemetry is 3.3% of compression spend; the bytes a gate adds to every request went unmeasured, and that is the larger half.
+- **A gate's cost is now measured in prompt bytes, not only judge fees.** `metrics.jsonl` gets a `gate-bytes` row for every assembled request: the view's own bytes, how many standing rules were carried and the size of their `<rules>` block, and the `<prefetch>` block's size, `0` when that gate did not contribute. Sizes only, never text. Until now the recorded gate cost was the judge fee alone, which on this host's telemetry is 3.3% of compression spend; the bytes a gate adds to every request went unmeasured. How the two costs compare is not known yet.
 
 ## 0.19.7 — 2026-12-31
 
