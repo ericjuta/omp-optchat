@@ -1,5 +1,7 @@
 import {test,expect} from 'bun:test';
-import {Meter,compressorFallback,reconcile,toolReply,type LedgerRow} from '../evals/continuation-live.ts';
+import {Meter,compressorFallback,coverage,reconcile,toolReply,type LedgerRow} from '../evals/continuation-live.ts';
+import {archive,panel} from '../evals/continuation.ts';
+import type {Answer} from '../evals/continuation-grade.ts';
 import {review} from '../evals/continuation-review.ts';
 test('pending calls count and unknown spend stops dispatch',()=>{
  const m=new Meter();const settle=m.reserve(100,100);expect(()=>settle(null)).toThrow();expect(()=>m.reserve(10,10)).toThrow();
@@ -26,6 +28,23 @@ test('reconcile separates settled, unpaired, late and missing receipts',()=>{
  expect(late.late).toEqual([2]);
  expect(late.missing).toEqual([3]);
  expect(late.spend).toBeCloseTo(0.03,10);
+});
+test('coverage counts required sources per arm and pairs them',()=>{
+ const {story,id}=panel()[0],{full}=archive(id,story.messages);
+ const cite=(indices:number[])=>indices.map(i=>full[i].split(' ')[0]).join(' ');
+ const rows:Answer[]=[
+  {id,arm:'full',answer:cite(story.required)},
+  {id,arm:'recent',answer:'no sources here'},
+  {id,arm:'optchat',answer:cite(story.required.slice(0,2))},
+ ];
+ const report=coverage(rows);
+ expect(report.triples).toBe(1);
+ expect(report.covered).toEqual({full:story.required.length,recent:0,optchat:2});
+ expect(report.mean.full).toBe(1);
+ expect(report.mean.recent).toBe(0);
+ expect(report.vsFull).toEqual([0,0,1]);
+ expect(report.vsRecent).toEqual([1,0,0]);
+ expect(coverage([{id,arm:'full',answer:'x'}]).triples).toBe(0);
 });
 test('a failed tool call comes back as the reply instead of ending the run',async()=>{
  const call=(name:string,args:string)=>({function:{name,arguments:args}});

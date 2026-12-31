@@ -44,6 +44,9 @@ test('attribution maps answer labels to sources and verifies quotes',()=>{
  expect(result.quotes).toEqual([{quote:story.messages[b],indices:[b]}]);
  const wrong=attribution(id,`${full[a].split(' ')[0]} "${story.messages[b]}"`);
  expect(wrong.quotes).toEqual([{quote:story.messages[b],indices:[]}]);
+ const tail=attribution(id,`${full[full.length-1].split(' ')[0]} "${story.messages[b]}"`);
+ expect(tail.cited).toEqual([full.length-1]);
+ expect(tail.quotes).toEqual([{quote:story.messages[b],indices:[]}]);
  const bare=attribution(id,'no labels or quotes here');
  expect(bare.cited).toEqual([]);
  expect(bare.missing).toEqual(story.required);

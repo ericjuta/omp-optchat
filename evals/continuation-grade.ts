@@ -26,8 +26,9 @@ export function attribution(id:string,answer:string){
  const cited=[...new Set([...answer.matchAll(/\[([^\[\]]*)\]/g)].flatMap(m=>m[1].split(/[,\s]+/))
   .filter(token=>/^[0-9a-f]{10}$/.test(token)).map(token=>index.get(token))
   .filter((i):i is number=>i!==undefined))].sort((a,b)=>a-b);
+ const sources=item.story.messages.length;
  const quotes=[...answer.matchAll(/["“`]([^"”`\n]{12,})["”`]/g)].map(m=>m[1].trim())
-  .map(quote=>({quote,indices:cited.filter(i=>item.story.messages[i].includes(quote))}));
+  .map(quote=>({quote,indices:cited.filter(i=>i<sources&&item.story.messages[i].includes(quote))}));
  return {cited,missing:item.story.required.filter(i=>!cited.includes(i)),quotes};
 }
 export type Arm='full'|'recent'|'optchat';

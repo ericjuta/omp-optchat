@@ -70,6 +70,14 @@ Run against the pilot ledger, `--reconcile` reports 83 reservations, 78 receipts
 
 The resume writes to a fresh directory (`.verify/continuation-live-v3`), skips the first triple that the pilot already answered, keeps the frozen panel and prompts, and stops at the same $30 ceiling. Grading stays model-based and correlated; it is not independent human labelling.
 
+## Revision 5 — secondary endpoint, declared before the results (2026-12-31 UTC)
+
+The pilot showed that no arm quotes sources verbatim, so the primary pass gate may score every arm zero and carry no information about which arm found the right sources. A secondary endpoint is declared now, before any of the 29 new triples is graded, and it cannot override the primary gate:
+
+- **Required-source citation coverage**: the count of a story's `required` indices that the answer cites, computed by `attribution` from the frozen archive with no model judgement. Per story, compare OptChat against full and against recent with the same paired rule used for passes (win, tie, loss). Report the mean coverage per arm and the paired tallies.
+- It measures retrieval and citation, not correctness. An answer can cite the right sources and still be wrong, so a coverage win is not a quality win and must never be reported as one.
+- It is deterministic and free, so it can be recomputed from the saved answers at any time.
+
 ## Surprises & Discoveries
 
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.

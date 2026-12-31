@@ -2,9 +2,9 @@ import {AuthStorage} from '@oh-my-pi/pi-ai';
 import {appendFileSync,mkdirSync} from 'node:fs';
 import {Harness,messagesOf,viewContent} from '../tests/helpers/system1-chat.ts';
 import {startCompressorServer} from '../tests/helpers/compressor-server.ts';
-import {freeze,trials} from './continuation.ts';
+import {freeze,panel,trials} from './continuation.ts';
 import {frozen} from './continuation-run.ts';
-import type {Answer} from './continuation-grade.ts';
+import {attribution,type Answer,type Arm} from './continuation-grade.ts';
 const model='openai/gpt-4.1-mini', dir='.verify/continuation-live-v3';
 const log=(file:string,data:unknown)=>appendFileSync(`${dir}/${file}.jsonl`,JSON.stringify(data)+'\n',{mode:0o600});
 export class Meter {
@@ -64,6 +64,25 @@ export function reconcile(rows:LedgerRow[]){
 export async function toolReply(lookup:(name:string,args:unknown)=>Promise<string>,call:{function:{name:string;arguments:string}}){
  try{return await lookup(call.function.name,JSON.parse(call.function.arguments) as unknown)}
  catch(e){return 'tool error: '+(e instanceof Error?e.message:'failed')}
+}
+/** Required-source citation coverage per arm, with the paired rule used for passes. Deterministic and free. */
+export function coverage(rows:Answer[]){
+ const items=panel(),arms:Arm[]=['full','recent','optchat'];
+ const total={triples:0,required:0,covered:{full:0,recent:0,optchat:0},vsFull:[0,0,0],vsRecent:[0,0,0]};
+ for(const id of new Set(rows.map(row=>row.id))){
+  const item=items.find(x=>x.id===id),group=rows.filter(row=>row.id===id);
+  if(!item||group.length!==3)continue;
+  const cited=arms.map(arm=>{
+   const row=group.find(x=>x.arm===arm);
+   if(!row)throw Error('invalid arm or duplicate');
+   return item.story.required.length-attribution(id,row.answer).missing.length;
+  });
+  total.triples++;total.required+=item.story.required.length;
+  arms.forEach((arm,i)=>{total.covered[arm]+=cited[i]});
+  for(const [i,tally] of [total.vsFull,total.vsRecent].entries()) tally[1-Math.sign(cited[2]-cited[i])]++;
+ }
+ const mean=Object.fromEntries(arms.map(arm=>[arm,total.required?total.covered[arm]/total.required:0]));
+ return {...total,mean};
 }
 /** Answers one compressor request and fails closed: a rejected request stops the run and yields no summary. */
 export function compressorFallback(drain:Drain,send:(messages:unknown[],kind:string,max:number)=>Promise<{content?:string}>,meter:Meter){
@@ -148,6 +167,11 @@ async function run(live:boolean){
  }
  if(live){const {review}=await import('./continuation-review.ts');trial='blind';log('report',await review(rows,async prompt=>(await send([{role:'user',content:prompt}],'review',2048)).content??''))}
 }
+async function coverageRun(){
+ const text=await Bun.file(`${dir}/answers.jsonl`).text().catch(()=>'');
+ const rows=text.trim()?text.trim().split('\n').map(line=>JSON.parse(line) as Answer):[];
+ console.log(JSON.stringify(coverage(rows),null,1));
+}
 /** Reads the run's ledger, prints the reconciliation, and records which ids were unpaired at this close. */
 async function reconcileRun(){
  const file=`${dir}/ledger.jsonl`,text=await Bun.file(file).text().catch(()=>'');
@@ -159,6 +183,7 @@ async function reconcileRun(){
 if(import.meta.main){
  const mode=process.argv.slice(2).join(' ');
  if(mode==='--reconcile') await reconcileRun();
+ else if(mode==='--coverage') await coverageRun();
  else if(!['--fixture','--live-best-effort-30'].includes(mode)) throw Error('explicit mode required');
  else await run(mode!=='--fixture');
 }
