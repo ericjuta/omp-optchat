@@ -141,3 +141,30 @@ Validation: `bun test tests/continuation*.test.ts` (8 passed), `bun evals/contin
 Reconstructed each dispatch amount by subtracting all prior outstanding reservations from the logged pending total. All 78 receipts matched their spend deltas and fit their reservations. IDs 79–83 still lack receipts: $0.0456712 reserved, or $0.13575 including known usage. This is a planning estimate, not a provider bill or enforced maximum. No generation IDs were logged to reconcile these individually. The allocation stays closed.
 
 The loopback regression disconnects five concurrent clients, releases delayed synthetic receipts and verifies the drain settles all five. This does not test provider failures. Before another approved run, persist provider generation IDs when available and distinguish a missing receipt from a late one. Do not reuse this allocation.
+
+## Revision 8 — Revision 6's arms corrected, before any gate answer exists (2026-12-31 UTC)
+
+Revision 6 pairs the saved arm A against a paid judge behind `Harness.open({judge})`. That pair cannot answer its
+own question. The primary runner answers from `viewContent` of the first context message, so `<rules>` and
+`<prefetch>` never reach the answer model; a judge can then only change the answer through the value hints it
+sends to the compressor. Measured at $0 on story `a0` with the loopback compressor: the default scripted judge
+yields an 8,727-byte assembly and an eager one yields 37,962 bytes, whose `<rules>` block quotes source records.
+The gate's decisions are real; that runner's assembly discards them.
+
+So both arms are fresh, and both answer from the whole context, as production does:
+
+- **Arms**: S = scripted judge (the default all-negative `routedJudge`), P = the paid judge of
+  `evals/continuation-judge.ts`. Same stories, same prompts, same 128,000-byte view, same answer model, same
+  `assemblyText` of the host's context result (view, then the System One messages after it). OptChat only; the
+  full-transcript question is answered by the primary run.
+- **Stories**: the first 20 stories the primary run answered, in panel order (`a0`–`c5`), fixed here before any
+  gate answer exists. Twenty pairs is what the ceiling buys.
+- **Ceiling**: $5 for the whole experiment, one meter shared by both arms, refusing a story once reported spend
+  passes $4.50, so no story is half-run. Separate from the primary allocation, which is closed.
+- **Endpoints**: paired per-story required-source coverage, and passes, as in Revision 5; the judge's call count,
+  wall time and reported cost, journaled per call.
+- **Fail-closed**: an answer set that does not validate against its questions throws and stops the arm; nothing is
+  retried, because a retried sample is a biased one. Unknown cost stops the run.
+- **Limits**: the judge is the same model family as the answer model, which is not human labelling. The stories are
+  fictional. Pass rates were near zero in the primary run, so the pass endpoint carries little power; coverage is
+  the informative one. The host is the fake host, so the assembly is faithful in ordering but not a live OMP session.
