@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **The model is told which steps of a long turn are already done.** When a compaction cuts the open turn, the summary now also names the first and last message of the cut steps, says that they are done, and tells how to open them. After several compactions in one turn, the range covers every cut step. Before this, the summary named only the message the turn began at.
+- **The model is told where the cut steps of a long turn are.** When a compaction cuts the open turn, the summary now also names the first and last message of the cut steps and tells how to open them. It says not to repeat a step that succeeded, that a failed or skipped step is not done, and that user messages among them still apply. After several compactions in one turn, the range covers every cut step. Before this, the summary named only the message the turn began at.
 
 - **The summary is no longer dropped when the host shows the request again.** After an experimental rollover, OMP shows the latest request again without the steps that followed it. If the turn began at that request, OptChat sent the request but not the summary, so it looked unanswered and finished work could be repeated. The summary now follows the request. This is tested with a rebuilt host message list. How much repeated work it prevents is not measured.
 

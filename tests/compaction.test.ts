@@ -340,7 +340,7 @@ describe("host compaction: the open turn is never cut", () => {
   });
 });
 
-describe("host compaction: an in-turn cut names the steps that are already done", () => {
+describe("host compaction: an in-turn cut names the cut steps", () => {
   /** One tool step, durable as the host delivers it: the reply's text, its call and the result are three entries. */
   async function step(host: FakeHost, id: string): Promise<HostMessage[]> {
     const pair = [host.assistant(`reading ${id}`, { id, name: "read", arguments: {} }), host.toolResult(id, "read", `text of ${id}`)];
@@ -371,14 +371,15 @@ describe("host compaction: an in-turn cut names the steps that are already done"
     const text = (id: number, steps?: { first: number; last: number }): string =>
       hostCompactionSummaryInTurn(id, steps).slice(HOST_COMPACTION_SUMMARY.length + 1);
     expect(text(12, { first: 13, last: 57 })).toBe(
-      "The current turn was also cut: it began at message 12, and its steps in messages 13 to 57 are already done: do not repeat them. " +
+      "The current turn was also cut: it began at message 12, and its steps in messages 13 to 57 are in the log: do not repeat a step that succeeded. " +
+        "A step whose result is an error or was skipped is not done, and user messages among them still apply. " +
         "Read message 12 with zoom(12, 1) before continuing. zoom(id, 1) opens any cut step; the last is zoom(57, 1).",
     );
-    expect(text(12, { first: 13, last: 13 })).toContain("its step in message 13 is already done: do not repeat them.");
+    expect(text(12, { first: 13, last: 13 })).toContain("its step in message 13 is in the log: do not repeat a step that succeeded.");
     expect(text(12)).toBe(
       "The current turn was also cut: it began at message 12, and its earlier steps are in the log. Read message 12 with zoom(12, 1) before continuing.",
     );
-    expect(text(1_234_567, { first: 1_234_568, last: 1_299_999 }).length).toBeLessThan(300);
+    expect(text(1_234_567, { first: 1_234_568, last: 1_299_999 }).length).toBeLessThan(400);
   });
 
   test("a rollover shows the request again: the summary follows it, later requests only append, and a second cut covers both", async () => {
@@ -415,7 +416,7 @@ describe("host compaction: an in-turn cut names the steps that are already done"
     expect(host.aborts).toBe(0);
   });
 
-  test("only the request was cut: no step is called done", async () => {
+  test("only the request was cut: no step is named", async () => {
     const host = await open();
     const request = host.user("read all files");
     await host.context([request]);
@@ -424,7 +425,7 @@ describe("host compaction: an in-turn cut names the steps that are already done"
     expect(outcome).toEqual({ compaction: { summary: hostCompactionSummaryInTurn(0), firstKeptEntryId: "e2", tokensBefore: 1000 } });
   });
 
-  test("a stopped reply, and a step that is not on the host's branch, are not called done", async () => {
+  test("a stopped reply, and a step that is not on the host's branch, do not extend the range", async () => {
     const host = await open();
     const request = host.user("read all files");
     await host.context([request]);
@@ -440,6 +441,31 @@ describe("host compaction: an in-turn cut names the steps that are already done"
     expect(outcome).toEqual({
       compaction: { summary: hostCompactionSummaryInTurn(0, { first: 1, last: 3 }), firstKeptEntryId: "e5", tokensBefore: 1000 },
     });
+  });
+
+  test("a skipped result and the user's steering lie inside the range: the summary calls neither done, and both can be opened", async () => {
+    const host = await open();
+    const request = host.user("edit all files");
+    await host.context([request]);
+    const done = await step(host, "t1");
+    // The user's message interrupts the second call: the host answers that call with an error result.
+    const skipped = [
+      host.assistant("editing", { id: "t2", name: "edit", arguments: {} }),
+      { ...host.toolResult("t2", "edit", "Skipped due to queued user message."), isError: true } as HostMessage,
+      host.user("leave the tests alone"),
+    ];
+    for (const message of skipped) await host.fire("message_end", { message });
+    const more = await step(host, "t3");
+    const next = await step(host, "t4");
+    const prefix = [request, ...done, ...skipped, ...more];
+    const outcome = await compact(host, { dropped: [], prefix, firstKeptEntryId: "e9" }, branchOf([...prefix, ...next]));
+    const { summary } = (outcome as { compaction: { summary: string } }).compaction;
+    // 1 to 3 is the first step, 4 to 6 the skipped one, 7 the user's message and 8 to 10 the last cut step.
+    expect(summary).toBe(hostCompactionSummaryInTurn(0, { first: 1, last: 10 }));
+    expect(summary).not.toContain("already done");
+    expect(summary).toContain("A step whose result is an error or was skipped is not done, and user messages among them still apply.");
+    expect(await host.callTool("zoom", { id: 6, n: 1 })).toContain("Skipped due to queued user message.");
+    expect(await host.callTool("zoom", { id: 7, n: 1 })).toContain("leave the tests alone");
   });
 
   test("after a fork, a copied summary of the old turn is not sent, and the new turn names only its own messages", async () => {

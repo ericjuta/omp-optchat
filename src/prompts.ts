@@ -75,12 +75,14 @@ export const inTurnMarkerHead = (id: number): string =>
 
 // The marker when the host's cut falls inside the open turn: the turn's first message and earlier steps are in the log.
 // `steps` spans the cut replies and tool results the log holds; without any, only the turn's start is named.
+// The range is continuous, so failed and skipped results, stopped replies and the user's steering lie in it too: it never
+// says that the steps are done.
 export const hostCompactionSummaryInTurn = (id: number, steps?: MessageSpan): string => {
   const read = `Read message ${id} with zoom(${id}, 1) before continuing`;
   if (!steps) return `${inTurnMarkerHead(id)}earlier steps are in the log. ${read}.`;
   const { first, last } = steps;
-  const done = first === last ? `step in message ${last} is` : `steps in messages ${first} to ${last} are`;
-  return `${inTurnMarkerHead(id)}${done} already done: do not repeat them. ${read}. zoom(id, 1) opens any cut step; the last is zoom(${last}, 1).`;
+  const cut = first === last ? `step in message ${last} is` : `steps in messages ${first} to ${last} are`;
+  return `${inTurnMarkerHead(id)}${cut} in the log: do not repeat a step that succeeded. A step whose result is an error or was skipped is not done, and user messages among them still apply. ${read}. zoom(id, 1) opens any cut step; the last is zoom(${last}, 1).`;
 };
 
 // Append this complete, stable guide to the host prompt for both turns and

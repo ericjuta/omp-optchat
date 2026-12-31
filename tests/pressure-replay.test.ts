@@ -83,7 +83,7 @@ describe("earlier host compaction: synthetic replay, no production trigger", () 
 			const recovery = marker(summary);
 			const after = messagesOf(await host.context([recovery, ...kept]));
 			expect(after).toEqual([before[0], recovery, ...kept]);
-			expectTurnText(after, 394 + size); // Current UTF-8 recovery marker for id 0 and cut steps 1 to 6.
+			expectTurnText(after, 511 + size); // Current UTF-8 recovery marker for id 0 and cut steps 1 to 6.
 			expect(host.aborts).toBe(0);
 		});
 	}
