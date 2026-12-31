@@ -78,6 +78,16 @@ The pilot showed that no arm quotes sources verbatim, so the primary pass gate m
 - It measures retrieval and citation, not correctness. An answer can cite the right sources and still be wrong, so a coverage win is not a quality win and must never be reported as one.
 - It is deterministic and free, so it can be recomputed from the saved answers at any time.
 
+## Revision 6 — production-gate experiment, protocol only (2026-12-31 UTC)
+
+Not run. The three-arm run above uses scripted gate decisions, so it cannot say whether the real System One gates help or hurt. This is the next experiment and its protocol, written before any of its answers exist:
+
+- **Question**: with the same OptChat arm and the same archives, does a real judge change required-source coverage or the pass gate compared with scripted decisions?
+- **Arms**: A = the scripted-gate OptChat answers already saved; B = the same stories and prompts with a paid judge behind `Harness.open({judge})`. Both at a 128,000-byte view. No full-transcript arm; that question is already answered by the primary run.
+- **Judge**: the host `judge` role if it resolves, otherwise one explicit model, journaled per call like every other request. The adapter implements the fake judge's `Reply` contract (`JudgmentRequest<Questions>` in, `Record<string, Answer>` out) over a paid request, with schema validation and a fail-closed refusal.
+- **Pre-registration**: paired per-story comparison of coverage and of passes; report the judge call count, latency and cost; stop the whole arm on the first invalid answer set rather than retrying into a biased sample. Ceiling: $5, separate from the primary allocation.
+- **Limit**: same-family model judgement is not human labelling, and the scripted arm is a fair control only if the scripted decisions are plausible for these stories.
+
 ## Surprises & Discoveries
 
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.
