@@ -168,3 +168,34 @@ So both arms are fresh, and both answer from the whole context, as production do
 - **Limits**: the judge is the same model family as the answer model, which is not human labelling. The stories are
   fictional. Pass rates were near zero in the primary run, so the pass endpoint carries little power; coverage is
   the informative one. The host is the fake host, so the assembly is faithful in ordering but not a live OMP session.
+
+### Revision 8 results — 2026-12-31 (20 pairs, both arms complete)
+
+Correction to the rule above: the primary run's saved stories start at `b0`, because `a0` was the pilot's, so the
+first 20 in panel order are `b0, c0, a1 … b6, c6`. The selection rule is unchanged; only the parenthetical was wrong.
+
+| Endpoint | Scripted judge | Paid judge |
+| --- | --- | --- |
+| Required sources cited (of 103) | 69 | 67 |
+| Mean required-source coverage | 0.670 | 0.650 |
+| Stories passing all four dimensions | 0 | 0 |
+| Misleading answers | 2 | 4 |
+| Third reviews needed (of 20) | 4 | 6 |
+
+Paired per story, the paid arm against the scripted control: coverage 6 wins / 10 ties / 4 losses, which is
+p ≈ 0.75 on a two-sided sign test over the 10 stories that differed; passes 0 / 20 / 0.
+
+Spend, every request metered and reconciled with a receipt: scripted $1.3612 (compression $1.2814, answers $0.0456,
+reviews $0.0342) and paid $1.9897 (compression $1.2994, judgments $0.6085, answers $0.0458, reviews $0.0360), for
+$3.3509 reported, plus one reservation of $0.0059 that never received a receipt, inside the $5 ceiling. The paid
+arm made 1,379 judgments, 1,435 s of wall time, median 889 ms, and the judgments were 31% of that arm's cost.
+
+What this supports and what it does not:
+
+- With the production assembly, a real judge behind the four gates changed nothing measurable on these stories:
+  coverage fell 1.9 points within noise, and neither arm passed a story, so the pass endpoint is empty rather than equal.
+- The channel is live, so this is a null about the decisions rather than about a dropped message: the same assembly
+  carries `<rules>` and `<prefetch>` (8,727 bytes with the scripted judge, 37,962 with an eager one).
+- 1,379 judgments for no measurable gain, at 31% of the arm's cost, is the cost side of the ledger.
+- Twenty fictional stories, a judge in the same model family as the answer model, and 4–6 of 20 answers needing a
+  third review: too few to detect a small effect, and not human labelling.

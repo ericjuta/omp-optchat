@@ -168,3 +168,16 @@ test('the gate arm answers from the whole context, and a different judge changes
  expect(assemblyText(messagesOf({ messages: [{ role: 'user', content: 'view only' }] }))).toBe('view only');
  expect(hinted.length).toBeGreaterThan(0);
 });
+
+test('a second directory is carried at its receipt cost, not at the meter total it inherited', () => {
+ const rows: LedgerRow[] = [
+  { id: 1, kind: 'answer', amount: 0.02, spent: 0 },
+  { id: 1, kind: 'answer', usage: { cost: 0.01 }, spent: 1.5 },
+  { id: 2, kind: 'answer', amount: 0.02, spent: 1.5 },
+ ];
+ const report = reconcile(rows);
+ // `spent` is the whole process's total and already counts other directories.
+ expect(report.spend).toBe(1.5);
+ expect(report.cost).toBeCloseTo(0.01, 10);
+ expect(report.cost + report.unpairedKnown).toBeCloseTo(0.03, 10);
+});
