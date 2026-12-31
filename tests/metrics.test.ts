@@ -129,9 +129,14 @@ describe("compressor metric sink", () => {
     await seed(host);
 
     expect(seen.length).toBeGreaterThan(0);
-    const lines = readFileSync(metrics, "utf8").split("\n").filter((line) => line.length > 0);
+    // The sink also carries one gate-bytes row per assembled request; the compressor's rows are its own.
+    const lines = rowsOfType(metrics, "compressor");
     expect(lines).toHaveLength(seen.length);
-    expect(lines.map((line) => JSON.parse(line))).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
+    expect(lines).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
+    // Nothing else writes here: an unexpected row type is a failure, not a silent addition.
+    const others = rowsOf(metrics).filter((row) => row.type !== "compressor");
+    expect(others.length).toBeGreaterThan(0);
+    for (const row of others) expect(row.type).toBe("gate-bytes");
     expect(await statusOf(host)).toContain(`version: ${pluginVersion}`);
     for (const text of SEED_TEXTS) expect(readFileSync(metrics, "utf8")).not.toContain(text);
     expect(statSync(metrics).mode & 0o777).toBe(0o600);
@@ -166,7 +171,7 @@ describe("compressor metric sink", () => {
     const { host, metrics, seen } = await openChat();
     await seed(host);
     expect(seen.length).toBeGreaterThan(0);
-    expect(rowsOf(redirected) as unknown[]).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
+    expect(rowsOfType(redirected, "compressor") as unknown[]).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
     expect(existsSync(metrics)).toBe(false);
   });
 });
@@ -182,7 +187,7 @@ describe("the metric sink follows the store's inode", () => {
 
     expect(seen.length).toBeGreaterThan(0);
     expect(existsSync(metrics)).toBe(false);
-    expect(readFileSync(join(moved, METRICS_FILE), "utf8").split("\n").filter((line) => line.length > 0)).toHaveLength(seen.length);
+    expect(rowsOfType(join(moved, METRICS_FILE), "compressor")).toHaveLength(seen.length);
     expect(hasNotice(host, "OptChat metrics")).toBe(false);
   });
 });
@@ -213,7 +218,7 @@ describe("compressor rows: what each call was", () => {
     // A first attempt is attempt 1 with no cause; every retry names one.
     for (const each of seen) expect(each.attempt === 1).toBe(each.retry === null);
     expect(seen.some((each) => each.attempt === 1)).toBe(true);
-    expect(rowsOf(metrics) as unknown[]).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
+    expect(rowsOfType(metrics, "compressor") as unknown[]).toEqual(seen.map((row) => ({ ...row, pluginVersion })));
   });
 
   test("a long message's own call is a leaf, on its first attempt with no retry cause", async () => {
@@ -295,7 +300,7 @@ describe("host compaction rows", () => {
     await host.context([summary, all[3]!]);
     await compact(host, { dropped: [summary], prefix: [all[3]!], firstKeptEntryId: "private-cut-id" }, branchOf(all));
     expect(host.aborts).toBe(0);
-    expect(rowsOf(metrics)).toEqual([
+    expect(rowsOfType(metrics, "host-compaction")).toEqual([
       { type: "host-compaction", at: expect.any(String), pluginVersion, outcome: "cut-in-turn", reason: null, tokensBefore: 1000,
         cut: { ...NO_ANCHOR, decision: "no-older-history", messagesToSummarize: 0, turnPrefixMessages: 3,
           anchor: "first", droppedAnchorIndex: 0, hasRecoveryPointer: true } },
@@ -349,7 +354,7 @@ describe("host compaction rows", () => {
     await host.context([notice]);
     const outcome = await compact(host, { dropped: [], prefix: [notice], firstKeptEntryId: "private-cut-id" }, branchOf([notice]));
     expect(outcome).toEqual({ cancel: true });
-    expect(rowsOf(metrics)).toEqual([
+    expect(rowsOfType(metrics, "host-compaction")).toEqual([
       { type: "host-compaction", at: expect.any(String), pluginVersion, outcome: "cancelled", reason: "nothing-older", tokensBefore: 1000,
         cut: { ...NO_ANCHOR, decision: "no-older-history", messagesToSummarize: 0, turnPrefixMessages: 1,
           anchor: "first", droppedAnchorIndex: 0 } },
@@ -363,7 +368,7 @@ describe("host compaction rows", () => {
     await seed(host);
     await compact(host, { dropped: [], firstKeptEntryId: "e1", tokensBefore: 55 }, []);
     expect(rowsOfType(metrics, "host-compaction")).toHaveLength(1);
-    expect(rowsOf(metrics)).toHaveLength(seen.length + 1);
+    expect(rowsOfType(metrics, "compressor")).toHaveLength(seen.length);
     expect(readCompressorSpend(metrics).calls).toBe(seen.length);
     expect(await statusOf(host)).toContain(`compressor spend (this store): ${seen.length} calls, $0.0000 reported`);
   });
@@ -619,10 +624,11 @@ describe("request refusal rows", () => {
     const { host, metrics } = await openChat();
     await host.context([host.user("private original prompt")]);
     expect(await host.context([host.user("private steering batch")])).toBeUndefined();
-    expect(rowsOf(metrics)).toEqual([]);
+    // The first request assembled, so the sink already holds that request's gate-bytes row and no refusal.
+    expect(rowsOf(metrics).map((row) => row.type)).toEqual(["gate-bytes"]);
     expect(await host.context([host.assistant("private displaced reply")])).toEqual({ messages: [] });
     expect(host.aborts).toBe(1);
-    expect(rowsOf(metrics)).toEqual([
+    expect(rowsOfType(metrics, "request-refusal")).toEqual([
       { type: "request-refusal", at: expect.any(String), pluginVersion, reason: "turn-missing", hostMessages: 1,
         openTurn: true, hasRecoveryPointer: true, priorInTurnCut: false },
     ]);
