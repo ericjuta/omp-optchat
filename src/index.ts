@@ -791,6 +791,8 @@ class OptChat {
 	private readonly cache = new OptChatCacheCoordinator();
 	/** Local payload mutations only: these observations do not attest provider cache acceptance or hits. */
 	private lastMainCacheMode: OptChatCacheMode | undefined;
+	/** What the stand-in did during the last settlement refusal, for its metrics row only. */
+	private settleStats: { rescueCalls: number; rescuedLeaves: number; backoffMs: number } | undefined;
 	/** The last recorded gate-bytes shape, so a host that assembles one request twice leaves one row. */
 	private lastGateRow: { turn: number; shape: string } | undefined;
 	private lastCompressorCacheMode: OptChatCacheMode | undefined;
@@ -1772,6 +1774,8 @@ class OptChat {
 		this.lastRequestRefusal = reason;
 		const blocked = reason === "summary-failed" || reason === "settle-timeout";
 		const queue = blocked ? this.memory?.readiness() : undefined;
+		const settle = blocked ? this.settleStats : undefined;
+		if (blocked) this.settleStats = undefined;
 		// A background report or host notice has nobody to resend it.
 		if (blocked && resend && this.memory) {
 			this.awaitingRecovery = this.memory;
@@ -1782,6 +1786,7 @@ class OptChat {
 			...(queue && { readiness: {
 				state: queue.state, missingLeaves: queue.missingLeaves, queuedMerges: queue.queuedMerges, capacity: queue.capacity,
 			} }),
+			...(settle && { settle }),
 			at: new Date().toISOString(),
 			reason,
 			hostMessages,
@@ -2089,6 +2094,11 @@ class OptChat {
 			const resend = tail.some((message) => message.role === "user");
 			const after = memory.status();
 			const written = after.rescuedLeaves - before.rescuedLeaves;
+			this.settleStats = {
+				rescueCalls: after.rescueCalls - before.rescueCalls,
+				rescuedLeaves: written,
+				backoffMs: after.backoffMs,
+			};
 			// Finished summaries are saved, so a resend gets a new allowance and a smaller backlog.
 			const advice = written > 0
 				? `The main model wrote ${written} summaries in place of the unavailable compressor; ${memory.readiness().missingLeaves} are still missing. Resend to continue.`

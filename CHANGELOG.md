@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.19.10 — 2026-12-31
+
+- A `summary-failed` or `settle-timeout` refusal row now carries `settle`: how many stand-in calls the wait made, how many leaves they finished, and the compressor pause still in force. The 16 settlement refusals recorded on this host all fell in compressor-outage windows (codex-lb degraded mode, rate limits, invalid status), and the row could not say whether the main model had been asked to stand in, so an outage now reads from counters instead of guesswork. The two `turn-missing` refusals are a different path and carry no `settle`.
+- Nothing about when a turn is refused changed: an unsummarized turn is still never sent.
+
 ## 0.19.9 — 2026-12-31
 
 - **One turn leaves one `gate-bytes` row.** A host may assemble the same request more than once; the row now records a turn's sizes once, so summing rows counts a turn once. A second assembly that differs, after a rule is withdrawn for instance, still gets its own row.

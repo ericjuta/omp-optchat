@@ -109,6 +109,15 @@ export interface RequestRefusalRow {
 	readonly reason: RequestRefusalReason;
 	/** Only for settlement refusals. No message IDs or contents. */
 	readonly readiness?: Pick<MemoryReadiness, "state" | "missingLeaves" | "queuedMerges" | "capacity">;
+	/**
+	 * Only for settlement refusals: what the main-model stand-in did during the wait, and the compressor pause
+	 * still in force. Counters only, so an outage can be read without a provider's error text.
+	 */
+	readonly settle?: {
+		readonly rescueCalls: number;
+		readonly rescuedLeaves: number;
+		readonly backoffMs: number;
+	};
 	readonly hostMessages: number;
 	readonly openTurn: boolean;
 	readonly hasRecoveryPointer: boolean;

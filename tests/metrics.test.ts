@@ -485,6 +485,14 @@ describe("request refusal rows", () => {
     expect(await statusOf(host)).toContain("compressor: paused");
     expect(await statusOf(host)).toContain("provider-unavailable");
     expect(rowsOfType(metrics, "request-refusal")[0]?.readiness).toMatchObject({ state: "provider-unavailable", capacity: 0 });
+    // The stand-in counters say why the wait ended, without the provider's error text.
+    const settle = rowsOfType(metrics, "request-refusal")[0]?.settle as
+      { rescueCalls: number; rescuedLeaves: number; backoffMs: number } | undefined;
+    expect(settle).toBeDefined();
+    expect(settle!.backoffMs).toBeGreaterThan(0);
+    expect(settle!.rescuedLeaves).toBe(0);
+    expect(Number.isInteger(settle!.rescueCalls)).toBe(true);
+    expect(JSON.stringify(settle)).not.toMatch(/Forbidden|detail|http/i);
   });
   test("a main model on another provider writes the waiting turn's summaries during a compressor outage", async () => {
     const down = Response.json({ error: { message: "No available accounts" } }, { status: 403, headers: { "Retry-After": "180" } });
