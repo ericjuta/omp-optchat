@@ -106,6 +106,30 @@ Measured both ways on the same 23 complete triples:
 
 The defect cost the OptChat arm 8.3 coverage points and two losses against full, so it mattered: uncorrected, the arm looked clearly worse than the full transcript on retrieval. Full and recent are unaffected because neither ever cited by position in this set.
 
+## Results — 2026-12-31 (30 stories, 29 triples graded in this run, plus the pilot's a0)
+
+Three arms over the same frozen stories and questions: full transcript, recent 128 KB with no memory, and OptChat at a 128,000-byte view with scripted gate decisions. Grading is two independent model reviews per blinded answer, with a third review on disagreement (21 of 87 answers needed one).
+
+Primary gate (four dimensions plus no misleading claim):
+
+| Endpoint | Full | Recent 128 KB | OptChat 128 KB |
+| --- | --- | --- | --- |
+| Passes | 1 / 29 | 0 / 29 | 1 / 29 |
+| Answers marked misleading | 1 | 24 | 4 |
+
+Paired, OptChat against each control (win / tie / loss): vs full 1 / 27 / 1; vs recent 1 / 28 / 0.
+
+Secondary endpoint, required-source coverage (deterministic, no model judgement): full 0.761, OptChat 0.735, recent 0.000. Paired OptChat vs full 8 / 12 / 9; vs recent 28 / 1 / 0.
+
+Accounting: 1,982 reservations, 1,982 receipts, $2.9705 reported (answers $0.8827 over 106 calls, compression $1.8832 over 2,257 calls, review $0.1456 over 210 calls). No unpaired request. The eight ids the mid-run close listed arrived afterwards and are reported as late, which is the distinction the reconciliation exists to make. Actual provider billing is unknown.
+
+What this supports and what it does not:
+
+- A 128,000-byte OptChat view reaches the same sources and the same pass rate as the whole transcript within noise, while a raw 128,000-byte window reaches none of the required sources and produces 24 misleading answers out of 29. The compression claim is supported; a quality gain over the full transcript is not, and is not expected.
+- The pass gate is nearly all-or-nothing: it demands an exact quote for every required index, and almost nothing passes it, so passes have little power. The misleading count and coverage are the endpoints that discriminate.
+- 1 / 29 against 1 / 29 with 27 ties is consistent with parity and is not a demonstration of it. The sample is 30 fictional stories from three authors, graded by one model family.
+- Compression dominates cost: 63% of reported spend for 79% of calls.
+
 ## Surprises & Discoveries
 
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.
