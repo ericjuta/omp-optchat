@@ -3,6 +3,7 @@ import {Meter,compressorFallback,coverage,reconcile,toolReply,type LedgerRow} fr
 import {archive,panel} from '../evals/continuation.ts';
 import type {Answer} from '../evals/continuation-grade.ts';
 import {review} from '../evals/continuation-review.ts';
+import type {Judgment} from '../evals/continuation-grade.ts';
 test('pending calls count and unknown spend stops dispatch',()=>{
  const m=new Meter();const settle=m.reserve(100,100);expect(()=>settle(null)).toThrow();expect(()=>m.reserve(10,10)).toThrow();
  const n=new Meter();n.reserve(50000000,100);expect(()=>n.reserve(50000000,100)).toThrow();
@@ -68,6 +69,21 @@ test('a rejected compressor request stops the run and still settles the drain',a
  await drain.wait();
  expect(drain['active'].size).toBe(0);
  expect(await fallback({notMessages:true})).toBe('');
+});
+test('a review resumed from saved votes asks nothing again',async()=>{
+ const rows:Answer[]=[
+  {id:'a0',arm:'full',answer:'x'},
+  {id:'a0',arm:'recent',answer:'y'},
+  {id:'a0',arm:'optchat',answer:'z'},
+ ];
+ const votes:Judgment[]=[];
+ const reply=async()=>JSON.stringify({decision:true,state:true,next:true,misleading:false,supported:false,quotes:[]});
+ const first=await review(rows,reply,{salt:'s',record:vote=>votes.push(vote)});
+ expect(votes.length).toBe(rows.length*2);
+ let calls=0;
+ const second=await review(rows,async()=>{calls++;return ''},{salt:'s',votes});
+ expect(calls).toBe(0);
+ expect(second.disagreements).toBe(first.disagreements);
 });
 test('fresh review on disagreement',async()=>{
  let calls=0;const result=await review([{id:'a0',arm:'full',answer:'unknown'}],async prompt=>{expect(prompt).not.toContain('"arm":');return JSON.stringify({decision:++calls===2,state:false,next:false,misleading:false,supported:false,quotes:[]})});expect(result.disagreements).toBe(1);expect(calls).toBe(3);

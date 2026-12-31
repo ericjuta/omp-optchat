@@ -165,7 +165,20 @@ async function run(live:boolean){
   }finally{try{await h.close()}finally{await drain.wait()}}
   console.log(trial,meter.spent);if(meter.stopped||meter.pending>1e-7)throw Error('stop');
  }
- if(live){const {review}=await import('./continuation-review.ts');trial='blind';log('report',await review(rows,async prompt=>(await send([{role:'user',content:prompt}],'review',2048)).content??''))}
+ if(live){
+  const {review}=await import('./continuation-review.ts');
+  const saltFile=`${dir}/salt`,votesFile=`${dir}/reviews.jsonl`;
+  const salt=(await Bun.file(saltFile).text().catch(()=>''))||crypto.randomUUID();
+  await Bun.write(saltFile,salt);
+  const saved=await Bun.file(votesFile).text().catch(()=>'');
+  trial='blind';
+  // A failed review call must not discard the packets already paid for.
+  log('report',await review(rows,async prompt=>(await send([{role:'user',content:prompt}],'review',2048)).content??'',{
+   salt,
+   votes:saved.trim()?saved.trim().split('\n').map(line=>JSON.parse(line)):[],
+   record:vote=>log('reviews',vote),
+  }));
+ }
 }
 async function coverageRun(){
  const text=await Bun.file(`${dir}/answers.jsonl`).text().catch(()=>'');
