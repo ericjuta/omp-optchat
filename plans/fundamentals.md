@@ -86,3 +86,7 @@ Revision 2: investigate why the cues did not generalize. Specify the one-variabl
 Revision 3: correct the historical replay and boundary checks, record the rejected query change, and close the offline screen without using the reserve.
 
 Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two identical runs: task links 1/16 vs 2/16 control. Literal retention rose from 15.5% to 49.2% at the expense of 31.9% of original summary bytes. Neither result supports adoption. Typecheck and 36 focused tests passed. See `evals/fundamentals/tasks.md` and `evals/fundamentals/value-plan.md` before designing a new trial. Neither proposal authorizes spend.
+
+### Revision 5 — offline integration preflight
+
+- [x] Rebuild two synthetic chats independently with `bun test tests/fundamentals-e2e.test.ts`. A responsive loopback compressor changes the rendered summary only when it receives the high-importance hint. The disabled arm sends no label questions. Both omit the filename but `chat_search` by known stem and `zoom` recover the original. An absent stem returns no IDs. This checks wiring, not discovery without a cue, merged trees or answer quality. Keep defaults. No real data or paid calls. All 37 fundamentals tests and typecheck passed.
