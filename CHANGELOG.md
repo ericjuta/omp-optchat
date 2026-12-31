@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.7 — 2026-12-31
+
+- **Tested against OMP 19.9.1.** The lockfile and the test dependencies now pin OMP 19.9.1, and the tests pass against it. The shipped plugin code is unchanged from 0.19.6, so an existing install gains the newer host rather than new OptChat behaviour.
+
+- The evaluation tooling under `evals/` gained a deterministic citation check, per-request cost journaling with provider generation ids, and a receipt reconciliation command. These are development tools and are not part of the installed package.
+
 ## 0.19.6 — 2026-12-31
 
 - **The model is told where the cut steps of a long turn are.** When a compaction cuts the open turn, the summary now also names the first and last message of the cut steps and tells how to open them. It says not to repeat a step that succeeded, that a failed or skipped step is not done, and that user messages among them still apply. A user message sent during the turn is named even when it is the first, the last or the only message cut. After several compactions in one turn, the range covers every cut step. Before this, the summary named only the message the turn began at.
