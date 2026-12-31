@@ -20,6 +20,8 @@ export type Ask = (
   max: number,
 ) => Promise<{ content: string; latencyMs: number; cost: number; input: number; output: number }>;
 
+/** A box question asks where a target is in an image, which only a native judge can answer. */
+const unsupported = () => Error('invalid judgment: a box question needs a native judge');
 const shape = (question: Question) => {
   if (question.type === 'choice') {
     return `{"type":"choice","probabilities":{${Object.keys(question.criteria)
@@ -27,7 +29,10 @@ const shape = (question: Question) => {
       .join(',')}}}`;
   }
   if (question.type === 'noul') return '{"type":"noul","noul":0.0}';
-  return `{"type":"score","probabilities":{${question.criteria.map((_, i) => `"${i}":0.0`).join(',')}}}`;
+  if (question.type === 'score') {
+    return `{"type":"score","probabilities":{${question.criteria.map((_, i) => `"${i}":0.0`).join(',')}}}`;
+  }
+  throw unsupported();
 };
 
 const brief = (question: Question) => {
@@ -41,7 +46,8 @@ const brief = (question: Question) => {
     const no = question.criteria?.false ?? 'the condition does not hold';
     return `yes: ${yes} | no: ${no}`;
   }
-  return question.criteria.map((text, i) => `${i}: ${text}`).join(' | ');
+  if (question.type === 'score') return question.criteria.map((text, i) => `${i}: ${text}`).join(' | ');
+  throw unsupported();
 };
 
 /** The single prompt a judgment becomes: each question with its rubric, then the state as quoted data. */
@@ -103,6 +109,7 @@ export function parseAnswers(request: JudgmentRequest<Questions>, text: string):
       answers[id] = { type: 'noul', noul: p };
       continue;
     }
+    if (question.type === 'box') throw unsupported();
     const keys = question.type === 'choice' ? Object.keys(question.criteria) : question.criteria.map((_, i) => `${i}`);
     const probabilities = masses(fields.probabilities, keys);
     const confidence = Math.max(...Object.values(probabilities));

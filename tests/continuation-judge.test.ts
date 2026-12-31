@@ -95,3 +95,9 @@ test('the gate comparison pairs the two arms per story',()=>{
  expect(gateCompare([{...row(false,1),arm:'full'}],[row(true,2)]).stories).toBe(0);
  expect(gateCompare([row(false,1)],[row(true,2)]).mean).not.toEqual(gateCompare([row(false,1)],[]).mean);
 });
+
+test('a box question is refused, because only a native judge can answer one',()=>{
+ const boxed:JudgmentRequest<Questions>={state:'x',questions:{where:{type:'box',instructions:'Find the button',image:0}}};
+ expect(()=>judgePrompt(boxed)).toThrow('native judge');
+ expect(()=>parseAnswers(boxed,JSON.stringify({answers:{where:{type:'noul',noul:0.5}}}))).toThrow('native judge');
+});
