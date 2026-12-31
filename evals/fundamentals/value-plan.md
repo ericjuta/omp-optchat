@@ -8,7 +8,9 @@ The [mixed-version audit](report.md#separate-operating-audit) attributes 8,610 o
 
 By [default](../../src/config.ts#L6-L24), only new leaves over 512 UTF-8 bytes including `kind: ` request a hint. The judge sees the first 24,000 bytes at most. A fixed phrase conveys label and importance to the compressor. Verbatim leaves and merges never ask. Failure or timeout (2 s) means no hint ([memory](../../src/memory.ts#L1495-L1514), [instruction](../../src/memory.ts#L1582-L1625), [valueHint](../../src/system1/value.ts#L5-L59)).
 
-**Rebuild both arms.** Memory skips existing nodes and merges child text. Toggling at question time cannot undo earlier hints. The [retention runner](../retention/real-run.ts#L13-L44) copies built stores and disables several features. A new harness must first reproduce the [fake-judge contrast](../../tests/system1-e2e.test.ts#L84-L119) offline, including zero value calls when off.
+**Rebuild both arms.** Memory skips existing nodes and merges child text. Toggling at question time cannot undo earlier hints. The [retention runner](../retention/real-run.ts#L13-L44) copies built stores and disables several features.
+
+The [offline merge test](../../tests/fundamentals-merge.test.ts) rebuilt identical synthetic inputs with separate hosts. A scripted high-importance decision changed a leaf and its rendered parent. The merge received different child text, not a direct hint. A high-importance finding did not trigger the scripted decision path. Disabling scoring eliminated value questions while the rule judge still ran. This checks wiring with small nodes and a fake compressor, not the real benefit of a label. A live harness must preserve this contrast and account for all provider requests before it can test quality or cost.
 
 ## Paired screen, conditional on approval
 

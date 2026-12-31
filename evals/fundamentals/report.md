@@ -61,9 +61,9 @@ Across 28,659 long results, 13,834 summaries changed. Recovery increased from 18
 
 The second test linked prior steps through shared artifacts, such as paths in commands and their nearby results. It used the same byte cap as the control. It recovered 1/16 targets, tied lexical retrieval on every case and lost one against the settled control (2/16). One other turn exceeded the cap. Reject the change. Do not use these turns to tune another ranking rule.
 
-## Next experiment
+## Before a new study
 
-First collect source-verified real tasks without selecting for a later identifier. Include changed instructions, open work, conflicts, multiple sources and questions with no answer. Require a specific next action or abstention and supporting evidence. Keep missing cases separate from invented canaries. Review ambiguous labels and privacy before freezing a new split by project. Use the existing reserve only after checking project overlap.
+Obtain permission before collecting source-verified tasks. Do not select for a later identifier. Include changed instructions, open work, conflicts, multiple sources and questions with no answer. Require a specific next action or abstention and supporting evidence. Keep missing cases separate from invented canaries. Review ambiguous labels and privacy before freezing a new split by project. Leave the old reserve sealed. See [task design](tasks.md).
 
 Test whether a compact index of task state can select a source **without words from the answer**. Compare with A plus normal tool access. Separately test value scoring on and off, holding other gates fixed. Before any live run, obtain approval for the corpus, scorer, budget and stop rules. Compare paired correctness, misleading answers, evidence, total spend including unknowns, user wait and cache reads. Keep the 128,000-byte view, Clairic and all other production settings unchanged.
 
@@ -73,7 +73,7 @@ We forced the production `gatherEvidence` selector to search the stored original
 
 The unchanged user request returned 136 passages but **0/17** target records. After seeing this result we supplied the target identifier itself as a diagnostic. This recovered the exact identifier from the right record **7/17** times (first passage once). One result was incomplete in each run. Both runs of the final comparison matched. The second query leaks the answer by design and cannot count as a candidate.
 
-These probes select identifiers absent from the question but reused soon afterwards. Reuse does not establish need. This does not measure answer quality, agent query formulation, `chat_search`, or the Clairic extractor. Do not automatically inject these passages. Next, classify misses on synthetic known-item fixtures before considering another index; use independently reviewed continuation tasks for usefulness.
+These probes select identifiers absent from the question but reused soon afterwards. Reuse does not establish need. This does not measure answer quality, agent query formulation, `chat_search`, or the Clairic extractor. Do not automatically inject these passages.
 
 ### Where cold lookup misses
 
@@ -81,4 +81,22 @@ Two development replays agreed. Of 17 unchanged requests, six complete misses sh
 
 With the answer supplied, **all nine complete misses** filled all eight slots with earlier passages containing every normalized term. The index scores term presence and breaks ties by ascending source ID and offset. It does not reward the intact identifier. This explains how term matches can crowd out the source without an indexing failure. One additional lookup was incomplete. No other returned record rescued a literal in either arm: the probe construction requires a unique earlier owner, so this is a consistency check, not independent evidence.
 
-Next test intact identifier preference on explicitly cued requests with ambiguous distractors. Do not extrapolate to uncued continuations or use answers as production queries.
+## Should an intact name win a tie?
+
+**No change.** [The offline candidate](ties.ts) prefers a whole, case-sensitive identifier among equally scored passages only when the question names one distinct identifier recognized by the probe parser. It preserves the eight-passage and 16,384-byte limits. It made no difference on actual user requests. In a [synthetic counterexample](../../tests/fundamentals-ties.test.ts), it moved a stale note to the top and pushed a user's correction out of the result. This demonstrates a risk, not its frequency.
+
+| Development query | Histories | Complete calls | Control → candidate hits on complete calls | Hits on partial calls (unchanged) |
+|---|---:|---:|---:|---:|
+| Original follow-up, target name absent | 17 | 16/17 | 0 → 0 | 0/1 |
+| Answer supplied instead of follow-up | 17 | 16/17 | 7 → 16 | 0/1 |
+| Actual user request with one name | 9 | 16/19 | 8 → 8 | 3/3 |
+
+The first two rows use the same historical cuts. A hit requires the identifier in the original record's returned bytes. On the 16 complete follow-ups, six had no matching window with the identifier. Nine had one whose best score fell below the eighth result. Only one tied at the cutoff. Supplying the answer instead produced nine gains in nine histories and no losses, but also displaced nine passages. First-passage hits rose from 1 to 16. That diagnostic supplies the very string it rewards.
+
+The third row takes up to four latest user requests per development history with one distinct name, at most 1,000 characters and at least 32 prior records. No match was required for entry. An intact prior mention existed for 13/19. Both arms found one in 11/19, always in first position. The other two available names ranked below the cutoff. No ordering changed. A mention need not settle the question. The panels can overlap and should not be pooled.
+
+**Use the existing locator when the name is known.** With the literal alone, the `Memory.search` implementation behind `chat_search` located the source in its first eight IDs on 17/17 answer-supplied probes and 12/19 named requests (12/13 with an earlier mention). A matching ID's snippet contained the string in each success. We excluded recursive sources from credit. This is a message locator with a different query and budget, not a head-to-head passage or quality score. It does not tell the assistant which identifier to use on an uncued request.
+
+**Read limits.** All five partial calls came from **one history**. Each stopped at the 32 MiB read allowance. One more identical query on each index advanced coverage by reading another 6,060,148 bytes per call, then reached the 64 MiB index accounting limit. None completed or changed target recovery. Do not infer a general failure rate or automatically retry. A partial result is not proof of absence.
+
+**Checks.** Both replays matched. Unlike the earlier text-only diagnostic, this one uses `readSourcePage` with traversal charges and preserves result links for recursion filtering. It does not reconstruct all work metadata. For each complete query we checked the replayed control against cold `gatherEvidence` for match count, returned ranges, text, order and scores. Partial calls keep the production result. No oversized or spanning query required exclusion. The offline sort runs outside the live deadline. These results say nothing about production latency, spend or supported answers. The 22 reserve histories remain unscored.

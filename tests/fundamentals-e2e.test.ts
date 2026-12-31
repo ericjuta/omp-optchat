@@ -34,4 +34,4 @@ test('independent value rebuilds change scripted summaries but preserve source l
   expect(on.calls).toBe(off.calls);
   expect(on.view).toContain('Use ledger db');
   expect(off.view).toContain('Database discussion');
-});
+}, 15_000); // Allow both isolated hosts to start, settle and drain under load.

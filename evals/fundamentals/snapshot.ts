@@ -55,12 +55,15 @@ export function load(snapshot: Snapshot): History {
     const data = read(join(dir, file.name), file.bytes);
     check(hash(data) === file.digest && data.endsWith('\n'));
     for (const line of data.slice(0, -1).split('\n')) {
-      const { i, l, kind, size, text } = JSON.parse(line);
+      const { i, l, kind, size, text, metadata } = JSON.parse(line);
       check(Number.isSafeInteger(i) && i >= 0 && typeof text === 'string');
       if (file.name.startsWith('main/')) {
         check(i === messages.length && ['user', 'talk', 'tool', 'echo', 'note', 'work'].includes(kind));
         check(size === Buffer.byteLength(`${kind}: ${text}`));
-        messages.push({ kind, text });
+        // Evidence excludes linked results of memory tools, even without a text marker.
+        const resultFor = metadata?.resultFor;
+        if (resultFor !== undefined) check(Number.isSafeInteger(resultFor) && resultFor >= 0 && resultFor < i);
+        messages.push(resultFor === undefined ? { kind, text } : { kind, text, resultFor });
       } else {
         check(Number.isInteger(l) && l >= 0 && l <= 16 && size === Buffer.byteLength(text));
         const n = 2 ** l;

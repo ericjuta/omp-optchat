@@ -8,6 +8,9 @@ Find which old engineering details disappear and whether a different allocation 
 
 ## Progress
 
+- [x] (2026-12-31 01:09Z) Test intact identifiers in tied passages, measure the limit of ranking without the identifier, and check synthetic merged-tree wiring. Two runs matched. Typecheck and 47 focused tests passed.
+- [x] (2026-12-31 01:13Z) Trace only read-limited calls with the same identity and limits. All five advanced once and stopped at index capacity. Verify the results twice and document the rejection.
+
 - [x] (2026-12-31 00:46Z) Round two: compare first compression and task links twice. Document the proposed gate experiment and six calibration tasks. Reserve histories remain unscored.
 
 - [x] (2026-12-31 00:07Z) Identify persisted views, history and comparison scope.
@@ -19,6 +22,8 @@ Find which old engineering details disappear and whether a different allocation 
 
 ## Surprises & Discoveries
 
+Five cold calls across panels stopped at the traversal budget, not the time limit. All three partial natural requests still returned a matching passage. No actual user request benefited from an exact tie-break. The answer-supplied arm alone improved. Existing literal search located all 17 answer-supplied records.
+
 The checkout has no prior real40 snapshots. The local inventory has 113 view files, including ten histories over 6,800 messages. Do not rebuild or edit existing evals.
 
 With cues from the answer neighborhood, lexical retrieval found all identifiers on 157/158 probes. With a real next user turn, it found 0/17 versus the prefix control's 1/17. These are different tasks. The real-turn set is too small for a conclusion about usefulness.
@@ -26,6 +31,12 @@ With cues from the answer neighborhood, lexical retrieval found all identifiers 
 Review found that a fixed-width control merged even short histories. Settled byte-based reconstruction changes the real-turn result to 1/16 vs 2/16. One more case exceeds the serialized cap. It does not change the decision.
 
 ## Decision Log
+
+Decision (2026-12-31, maintainer, after the tie screen): reject promotion. It failed the natural-request criterion and buried a correction on a fixture. Investigate the cold read limit separately without changing ranking or advising automatic retries. Repeat only if the prior call stopped at the read limit. Keep the same reader, identity, request and cutoff. Report progress, final completeness, lost and gained targets and extra reads per panel. Do not combine returned passages across calls. Stop at three total calls, completeness, any other stop cause or no progress. This experiment cannot establish latency or whether a live client would repeat the query.
+
+Decision (2026-12-31, maintainer, before the tie experiment): use the same 37 development histories only. In `evals/fundamentals/ties.ts`, break equal scores in favor of a whole case-sensitive identifier if the question contains exactly one distinct recognized identifier. Leave all other ties chronological. Do not add sources, terms, passages or bytes to the limits. Check the control against cold `gatherEvidence` at each cut, including source offsets. Do not promote incomplete results. Compare with existing `Memory.search` by known identifier as a locator only. It returns snippets, not the same passage budget.
+
+Separate three panels. Use unchanged continuation questions and the previous answer-supplied diagnostic. Separately take up to the four latest eligible user requests per history with one identifier, at least 32 earlier messages and at most 1,000 characters. Select without requiring a match. Count previous availability, intact mentions, paired gains and losses by history, and displaced passages. Count targets in matching chunks before ranking to bound uncued recovery. Test earlier partial matches, stale exact mentions, a displaced correction, unavailable identifiers and false boundaries on invented data. Reject for adoption if natural requests do not improve or if the change hides controlling evidence. Even a positive result needs independent labels. Do not tune on failures, open the reserve, call a provider or change defaults.
 
 Round two (2026-12-31, before replay): $0. Reuse development only. Reject a state index exceeding the matched budget or failing to improve on both the settled control and query ranking on real turns. Even a win is exploratory on this reused sample. Measure identifier gains, losses and displaced summary text in tool results separately. A literal gain cannot justify replacing prose. No live test until independent labels, privacy review and fresh spend approval.
 
@@ -36,6 +47,8 @@ Decision (2026-12-31, maintainer, before comparing development cases): use exact
 Decision (2026-12-31, maintainer, after the development screen): test one exploratory change to D on those 17 follow-ups. Append up to 40 terms from the last two user or assistant texts within eight previous messages to the search query only. They cannot include the target occurrence, which must be at least 32 records old. Keep the same ranker and bytes. Reject without a net gain over both A and D. Even a gain here needs a fresh task benchmark, not a default change.
 
 ## Outcomes & Retrospective
+
+The tie screen changed 0/19 actual named requests and 0/17 uncued continuations. Supplying the answer gave 16/17 vs 7/17. Literal search already located all 17 known records. The five partial calls came from one history. Repeating them gained no targets. The independent synthetic rebuilds demonstrated that a value hint can affect a parent through a child. No quality or cost conclusion follows. Further work on supported answers needs new project groups, source review and permission. Do not retune these cases.
 
 No candidate passed. Of 184 targeted identifiers in long inputs, only six appeared in the first summary. This is a narrow literal test. It does not show how well a model could continue work with tools. Adding recent dialogue to the search query did not help. Preserve the 22 unscored histories. Before a live comparison, build and review independent task labels by project, including supersession, abstention and multi-source work. No deployment, provider spend or change to the current gates.
 
@@ -58,6 +71,7 @@ Run `bun test tests/fundamentals*.test.ts` and `bun run typecheck` at the reposi
     bun evals/fundamentals/followup.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
     bun evals/fundamentals/window.ts ~/.omp/agent 2026-12-27T13:01:00Z 2026-12-31T00:00:00Z
     bun evals/fundamentals/round2.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
+    bun evals/fundamentals/ties.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62
 
 The existing manifest pins paths, view ranges and file prefixes, not copies of raw chats. The replay checks its digest, loads development stores only and checks each probe set. It must fail if source bytes change. `window.ts` separately aggregates dated metric rows, not necessarily from the same stores. Re-run the replay twice and use `cmp` on redirected outputs. Expect identical counts.
 
@@ -99,3 +113,7 @@ Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two id
 ### Revision 7 — cold lookup attribution
 
 - [x] Extended source.ts with aggregate overlap, duplicate and earlier full-term saturation checks. Two development runs matched; 38 focused tests and typecheck passed. Nine of nine complete answer-supplied misses saturated the passage limit with earlier all-term matches. Six unchanged requests had no target term overlap. See the report for limits. No reserve access, provider calls or production edits.
+
+### Revision 8 — tie-break and read-limit diagnostics
+
+Run `ties.ts` as above. It observes a fresh production evidence query, checks the replayed control, and returns aggregate counts for `turn`, `answerSupplied` and `named`. Compare `control` with `candidate`, subtract `partialHits` for complete-only results, and check `readLimitedStores`. Expect one such history and no change to hits on actual questions. The earlier `source.ts` screen intentionally retains its text-only adapter. See `evals/fundamentals/report.md` for the distinction. `tests/fundamentals-merge.test.ts` checks propagation and the opt-out with scripted rebuilds. One earlier loopback test exceeded Bun's five-second outer deadline during a concurrent replay and passed separately. Allow 15 seconds for two isolated hosts without changing inner deadlines. Final focused checks: 48 tests passed, typecheck clean and two aggregate outputs identical. No provider calls or product changes.
