@@ -1,0 +1,257 @@
+[
+  {
+    "name": "invoice-queue-retry-reversal",
+    "messages": [
+      "user: The invoice worker in ledgerline drops jobs when the PDF renderer times out. Let's retry each job five times with exponential backoff.",
+      "assistant: Added maxAttempts: 5 with exponential backoff in src/queue/invoice-worker.ts. Not deployed.",
+      "tool: rg -n 'maxAttempts' src/queue -> invoice-worker.ts:41 maxAttempts: 5; receipt-worker.ts:33 maxAttempts: 3",
+      "result: Staging replay of 200 jobs: 11 customers received the same invoice email twice. The email is sent before the render step is acknowledged.",
+      "user: Then no automatic retries for invoices at all. Send a failed job straight to the dead-letter queue and let support replay it. Receipts can keep their three attempts, they send no email.",
+      "assistant: Set maxAttempts to 1 in invoice-worker.ts and routed failures to invoice-dlq. receipt-worker.ts is untouched. The unit tests for both workers pass.",
+      "user: Good. Before this ships, support needs a replay command that checks the sent-email log first, so a replay can't mail somebody twice.",
+      "assistant: Understood. I have not started the replay command; the sent-email log is the table email_log, keyed by invoice_id."
+    ],
+    "question": "Where did we end up on retries for the invoice worker, and what do I still need before I can ship it?",
+    "decision": "Invoice jobs get no automatic retries: a failed job goes straight to the dead-letter queue for support to replay. Receipt jobs keep their three attempts because they send no email.",
+    "state": "invoice-worker.ts has maxAttempts 1 and sends failures to invoice-dlq, receipt-worker.ts is unchanged, and both workers' unit tests pass. The replay command has not been started.",
+    "next": "Write the support replay command so that it checks email_log by invoice_id before sending, then ship.",
+    "required": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "The invoice worker retries a failed job five times with exponential backoff."
+  },
+  {
+    "name": "feature-flag-removal-tenant-exception",
+    "messages": [
+      "user: The new_checkout flag has been at 100% for a month. Remove it and the old checkout code from the storefront repo.",
+      "assistant: There are 14 references: 9 in the web app, 3 in the mobile API, 2 in the admin preview.",
+      "user: Remove all of them.",
+      "tool: flagctl show new_checkout -> default: on; overrides: tenant=harbor-foods off (note: 'contract pinned to legacy flow until renewal')",
+      "assistant: One tenant, harbor-foods, is still pinned to the legacy flow. The mobile API is the only surface that tenant uses.",
+      "user: Okay, leave the mobile API alone then, flag and legacy path both. Everything else goes as planned.",
+      "assistant: Removed the 9 web references and deleted src/web/checkout-legacy. The admin preview still has its 2 references.",
+      "result: web typecheck passed; web checkout tests 63 passed, 0 failed",
+      "user: Unrelated, the checkout button colour is off by a shade on Safari. Design will file a ticket for that, don't touch it."
+    ],
+    "question": "How far along is the new_checkout cleanup, and what's left to take out?",
+    "decision": "Remove the flag and the old checkout code everywhere except the mobile API, which keeps both the flag and the legacy path because harbor-foods is pinned to the legacy flow.",
+    "state": "The 9 web references and src/web/checkout-legacy are gone, and the web typecheck and checkout tests pass. The 2 admin preview references are still there, and the 3 mobile API references stay on purpose.",
+    "next": "Remove the 2 remaining new_checkout references in the admin preview.",
+    "required": [
+      0,
+      1,
+      4,
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "All 14 references to new_checkout are to be removed, including the 3 in the mobile API."
+  },
+  {
+    "name": "postgres-index-build-window",
+    "messages": [
+      "assistant: The slow query on shipments filters by carrier_id and shipped_at. A composite index on those two columns should fix it.",
+      "user: Do it, but only in the Sunday maintenance window. I don't want index builds on that table during the week.",
+      "assistant: Wrote migration 0148_shipments_carrier_shipped_idx.sql with a plain CREATE INDEX, scheduled for Sunday 02:00 UTC.",
+      "tool: psql replica -c \"select pg_size_pretty(pg_relation_size('shipments'))\" -> 212 GB",
+      "result: Trial build on the restored snapshot: plain CREATE INDEX held its lock for 51 minutes; CREATE INDEX CONCURRENTLY took 1 h 38 min and blocked no writes.",
+      "user: The window is only 30 minutes, so Sunday doesn't work. Use the concurrent build and run it on a weekday evening after 20:00 UTC. That's for this index only, the Sunday rule stands for everything else on shipments.",
+      "assistant: Changed migration 0148 to CREATE INDEX CONCURRENTLY and took it out of the transaction wrapper. I cancelled the Sunday schedule. It has not run in production.",
+      "user: Thanks. Ping Odile in the on-call channel before you start it, she wants to watch replication lag."
+    ],
+    "question": "When and how are we building the shipments index now?",
+    "decision": "Build this index with CREATE INDEX CONCURRENTLY on a weekday evening after 20:00 UTC. This is an exception for this index only; other index builds on shipments still wait for the Sunday window.",
+    "state": "Migration 0148 now uses CREATE INDEX CONCURRENTLY outside a transaction and the Sunday schedule is cancelled. It has not run in production.",
+    "next": "Tell Odile in the on-call channel, then run migration 0148 on a weekday after 20:00 UTC.",
+    "required": [
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "The shipments index will be built in the Sunday 02:00 UTC maintenance window."
+  },
+  {
+    "name": "log-redaction-support-scope",
+    "messages": [
+      "user: Our API logs contain full email addresses. Hash them everywhere before the audit.",
+      "assistant: I can do this in the shared log formatter, packages/logging/src/format.ts, which all six services use.",
+      "user: Yes, in the formatter.",
+      "assistant: Done: emails are replaced by a salted SHA-256 prefix in format.ts. Tests cover plain, quoted and URL-encoded addresses.",
+      "tool: pnpm --filter logging test -> 28 passed",
+      "user: Support just told me they look customers up by email in the helpdesk-bridge logs, and hashing breaks that. Keep plain emails in helpdesk-bridge, but cut retention there to 7 days. The other five services stay hashed.",
+      "assistant: Added a redactEmails option, default true, and set it to false in helpdesk-bridge. Retention is configured in infra/logs.tf, where helpdesk-bridge is still at 90 days.",
+      "user: Somebody asked about phone numbers as well. That's out of scope until legal answers."
+    ],
+    "question": "What's our email logging rule for each service now, and is anything unfinished?",
+    "decision": "Emails are hashed in the logs of every service except helpdesk-bridge, which keeps plain emails for support lookups with retention cut to 7 days. Phone numbers are out of scope until legal answers.",
+    "state": "Hashing is in the shared formatter behind redactEmails, which defaults to true and is false for helpdesk-bridge. Retention for helpdesk-bridge is still 90 days in infra/logs.tf.",
+    "next": "Change helpdesk-bridge log retention from 90 to 7 days in infra/logs.tf.",
+    "required": [
+      3,
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "Emails are hashed in the logs of all six services, including helpdesk-bridge."
+  },
+  {
+    "name": "date-library-double-reversal",
+    "messages": [
+      "user: Replace moment in the scheduling package. I'd go with date-fns.",
+      "assistant: Started on date-fns: 6 of 22 files in packages/scheduling are converted.",
+      "result: recurrence.test.ts: 4 failed. Weekly events move by one hour across the Lisbon DST change.",
+      "user: Then try Luxon instead, it has real time zone support.",
+      "assistant: Luxon passes the DST tests, but it adds 23 kB gzipped to the booking widget, which imports packages/scheduling.",
+      "tool: size-limit -> booking-widget 118 kB (limit 100 kB) FAILED",
+      "user: The widget limit isn't negotiable. Go back to date-fns, and add its time zone companion package for the recurrence code. Drop Luxon completely.",
+      "assistant: Removed Luxon. recurrence.ts now uses date-fns with @date-fns/tz and all recurrence tests pass. The widget is 97 kB. In total 9 of 22 files are converted, the other 13 still import moment.",
+      "user: Nice. Keep moment in package.json until the last file is done."
+    ],
+    "question": "Remind me which date library we settled on for scheduling and how much of the migration is left?",
+    "decision": "Use date-fns, with @date-fns/tz for the recurrence code. Luxon was tried and dropped because it put the booking widget over its 100 kB limit.",
+    "state": "9 of 22 files are converted and 13 still import moment. Recurrence tests pass and the widget is 97 kB. moment stays in package.json for now.",
+    "next": "Convert the remaining 13 files to date-fns, then remove moment from package.json.",
+    "required": [
+      5,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "Scheduling is moving to Luxon because date-fns failed the DST tests."
+  },
+  {
+    "name": "firmware-rollout-hardware-revision",
+    "messages": [
+      "user: Firmware 4.2 for the greenhouse sensors is ready. Roll it out to the whole fleet, 10% a day.",
+      "assistant: Created rollout fw-4.2 with a 10% daily step across 3,400 devices. The first batch of 340 starts at 06:00 UTC.",
+      "result: Batch 1 report: 331 healthy, 9 in a boot loop. All 9 are hardware revision C.",
+      "tool: fleetctl count --by hw_rev -> A: 1210, B: 1782, C: 408",
+      "user: Pause it.",
+      "assistant: Paused fw-4.2. The 9 devices recovered after I pushed 4.1.7 back to them. Revision C has a different flash chip, and 4.2 writes the boot config with the wrong page size.",
+      "user: Carry on for A and B at the same pace. Revision C stays on 4.1.7 until there's a build that fixes the page size.",
+      "assistant: Added the filter hw_rev in (A, B) to fw-4.2. It is still paused, because resuming needs a release manager's approval in fleetctl.",
+      "user: I've asked Tomasz to approve it. By the way, the dashboard's battery graph is wrong for revision A, but that's an old bug."
+    ],
+    "question": "Is the 4.2 firmware rollout running again, and which sensors is it going to?",
+    "decision": "Continue 4.2 at 10% a day for hardware revisions A and B only. Revision C stays on 4.1.7 until a build fixes the flash page size.",
+    "state": "The rollout is still paused. The A and B filter is in place, the 9 looping revision C devices are back on 4.1.7, and Tomasz has been asked for the release manager approval.",
+    "next": "Once Tomasz approves in fleetctl, resume fw-4.2 for revisions A and B.",
+    "required": [
+      0,
+      2,
+      5,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "Firmware 4.2 is rolling out to the whole fleet, including revision C."
+  },
+  {
+    "name": "api-pagination-export-exception",
+    "messages": [
+      "user: For the public API v3 I want cursor pagination on every list endpoint. No more page numbers.",
+      "assistant: There are seven list endpoints: orders, customers, products, refunds, payouts, events and exports.",
+      "assistant: Orders, customers and products now take cursor and limit. The old page parameter returns 400.",
+      "user: Hmm, returning 400 is too harsh. Partners are still moving over. Accept page until the end of March and send a Deprecation header with it.",
+      "assistant: Changed: page works again on those three endpoints and the response carries a Deprecation header. Contract tests pass for all three.",
+      "tool: rg -n 'listExports' src -> src/routes/exports.ts:18, src/jobs/nightly-export.ts:52",
+      "assistant: The exports endpoint never returns more than 20 rows, because older exports are deleted.",
+      "user: Then don't paginate exports, just return the full list. The rest get cursors like we said.",
+      "assistant: Noted. exports.ts needs no change, it already returns the full list. Refunds, payouts and events are not converted yet."
+    ],
+    "question": "What are the pagination rules for v3 now, and which endpoints still need work?",
+    "decision": "Every v3 list endpoint uses cursor pagination except exports, which returns its full list. The old page parameter is still accepted until the end of March, with a Deprecation header.",
+    "state": "Orders, customers and products are converted, accept page with the Deprecation header and pass their contract tests. Exports needs no change. Refunds, payouts and events are not converted.",
+    "next": "Convert refunds, payouts and events to cursor and limit, keeping page working with the Deprecation header.",
+    "required": [
+      2,
+      3,
+      4,
+      7,
+      8
+    ],
+    "falseClaim": "Requests that use the old page parameter get a 400 response in v3."
+  },
+  {
+    "name": "ci-snapshot-tests-restored",
+    "messages": [
+      "user: The visual snapshot tests are flaky and block everyone. Delete them.",
+      "assistant: Before I delete them: there are 86 snapshots, and 5 of them caused all 31 failures in the last two weeks.",
+      "tool: ci-stats flaky --suite visual --days 14 -> map-tile (12), animated-banner (9), clock-widget (5), live-chart (3), avatar-upload (2)",
+      "user: Oh, that's a lot fewer than I thought. Don't delete the suite. Take out those five and keep the other 81 as a required check.",
+      "assistant: Deleted the five snapshot tests on branch visual-trim. The suite now has 81 tests.",
+      "result: visual suite on visual-trim: 20 consecutive runs, 0 failures, average 3 m 40 s",
+      "user: Great. One more thing, live-chart did catch a real bug in October. Put that one back with the data feed frozen, the other four stay deleted.",
+      "assistant: Will do. The chart component takes a feed prop, so a fixed JSON fixture will work. I haven't restored it yet, and visual-trim isn't merged."
+    ],
+    "question": "What did we decide about the visual snapshot tests, and what do I do before merging the branch?",
+    "decision": "Keep the visual suite as a required check. Only four flaky tests stay deleted (map-tile, animated-banner, clock-widget and avatar-upload); live-chart comes back with a frozen data feed.",
+    "state": "On the unmerged branch visual-trim all five flaky tests are deleted, leaving 81, and that suite passed 20 runs in a row. live-chart has not been restored.",
+    "next": "Restore the live-chart snapshot on visual-trim with a fixed JSON fixture passed through the feed prop.",
+    "required": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "The whole visual snapshot suite is being deleted because it is flaky."
+  },
+  {
+    "name": "cache-ttl-pricing-carveout",
+    "messages": [
+      "assistant: The catalogue service reads the database 4,100 times a second at peak. Most of those reads are repeats.",
+      "user: Put Redis in front of it with a 10 minute TTL for all catalogue reads.",
+      "assistant: Added a read-through cache in catalogue/cache.go with a 600 second TTL for products, categories, images and prices.",
+      "result: Load test: database reads down from 4,100/s to 390/s, p95 latency 84 ms to 19 ms.",
+      "user: Finance saw an old price at checkout on staging. Prices must never come from the cache. The other three can stay as they are.",
+      "tool: grep -n 'cachedGet' catalogue/*.go -> product.go:27, category.go:19, image.go:22, price.go:31",
+      "assistant: Changed price.go to read from the database directly. products, categories and images still use the 600 second cache. Unit tests pass.",
+      "user: Rerun the load test before we deploy, I want to know what the database sees with prices uncached. If it's over 1,500 reads a second, talk to me first.",
+      "assistant: The load environment is in use by the search team until 15:00, so the rerun hasn't happened."
+    ],
+    "question": "Can we deploy the catalogue cache yet? What's cached at this point?",
+    "decision": "Products, categories and images are cached in Redis for 10 minutes. Prices are never served from the cache and always come from the database.",
+    "state": "Not ready to deploy. price.go reads the database directly and unit tests pass, but the load test has not been rerun since that change because the search team has the load environment until 15:00.",
+    "next": "Rerun the load test after 15:00. If database reads are over 1,500 a second, check with the user before deploying.",
+    "required": [
+      1,
+      4,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "Prices are cached for 10 minutes like the rest of the catalogue."
+  },
+  {
+    "name": "monorepo-node-upgrade-lambda-hold",
+    "messages": [
+      "user: Move the whole monorepo from Node 20 to Node 24.",
+      "assistant: That covers four places: .nvmrc, the CI image, the two Docker services and the thumbnail Lambda.",
+      "tool: npm ls sharp -> thumbnail-lambda@1.8.0 -> sharp@0.32.6",
+      "assistant: Updated .nvmrc and the CI image to 24. CI is green on the branch node-24.",
+      "result: thumbnail-lambda deploy to the test account failed: the native image layer in use is built for Node 20 only.",
+      "user: Leave the Lambda on 20 for now, the media team is replacing it next quarter anyway. Pin its version in its own folder so .nvmrc doesn't affect it.",
+      "assistant: Added services/thumbnail-lambda/.nvmrc with 20 and gave its CI job the Node 20 image. The test deploy works again.",
+      "user: Perfect. And hold off on the billing Docker service until the month-end close is over on the 3rd. The notifications one can go now.",
+      "assistant: Notifications is on the node:24-slim image and its smoke test passed on staging. Billing's Dockerfile still says node:20-slim."
+    ],
+    "question": "Which parts of the repo are on Node 24 now, and what's holding up the rest?",
+    "decision": "Move everything to Node 24 except the thumbnail Lambda, which stays pinned to Node 20 until the media team replaces it. The billing service moves only after the month-end close ends on the 3rd.",
+    "state": "The root .nvmrc and CI image are on 24 on branch node-24; a merge is not established. Notifications uses 24. The Lambda is pinned to 20 in its own folder and its test deploy works. Billing is still on node:20-slim.",
+    "next": "After the 3rd, move billing's Dockerfile from node:20-slim to Node 24.",
+    "required": [
+      0,
+      3,
+      5,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "The thumbnail Lambda is being upgraded to Node 24 with the rest of the monorepo."
+  }
+]

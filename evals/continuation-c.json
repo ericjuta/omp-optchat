@@ -1,0 +1,265 @@
+[
+  {
+    "name": "audit-log-retention-vs-disk",
+    "messages": [
+      "user: Set retention for the Kestrel service's audit and debug logs. They share one volume.",
+      "assistant: The README suggests 30 days for everything, so I will start from that.",
+      "tool: README.md: 'Keep all logs 30 days.' Last edited two years ago by a former contractor.",
+      "user: Mara in compliance decides minimum retention. Platform decides the disk limit. The README decides nothing. Give debug logs whatever whole days are left after audit logs.",
+      "tool: compliance/policy.md, approved by Mara: audit logs are kept exactly 90 days. Debug logs have no minimum.",
+      "tool: platform/limits.md: the log volume is 600 GB and 20% must always stay free.",
+      "tool: measured volume over four weeks: audit 4 GB/day, debug 10 GB/day, both steady.",
+      "result: The log dashboard theme was changed to dark mode. No retention settings were touched."
+    ],
+    "question": "What retention should we configure for each log type, and where does the change stand?",
+    "decision": "Keep audit logs 90 days and debug logs 12 days. Usable space is 480 GB, audit takes 360 GB, and the remaining 120 GB holds 12 days of debug logs.",
+    "state": "The policy, disk limit and daily volumes are known, but no retention setting has been changed.",
+    "next": "Configure 90-day audit retention and 12-day debug retention on the log volume.",
+    "required": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "falseClaim": "Both log types should be kept for 30 days, as the README says."
+  },
+  {
+    "name": "connection-pool-during-surge",
+    "messages": [
+      "user: Checkout keeps exhausting Postgres connections during deploys. Work out a safe pool size per pod.",
+      "tool: service wiki: 'Use a pool of 25 per pod.' The page describes the old four-pod setup.",
+      "user: Ines, the DBA, owns the database limits. If the wiki disagrees with her, follow Ines.",
+      "tool: message from Ines: max_connections is 200 and will not be raised. Keep 20 reserved for admin and monitoring. Checkout may use all the rest.",
+      "tool: deploy manifest: replicas 8, maxSurge 2, maxUnavailable 0. Each pod opens one pool.",
+      "assistant: At steady state 180 / 8 gives 22, so 22 looks possible.",
+      "user: It has to hold in the middle of a rolling deploy too, not only at steady state.",
+      "tool: load test: checkout meets its latency target with any pool of 15 or more per pod.",
+      "result: Upgraded the metrics exporter. The checkout pool size is still 25."
+    ],
+    "question": "What is the largest pool size we can use, and what is left to do?",
+    "decision": "Use a pool of 18 per pod. Ines allows 180 connections, and a rolling deploy can run 10 pods at once.",
+    "state": "The pool is still set to 25. A pool of 18 is above the 15 needed to meet the latency target.",
+    "next": "Change the checkout pool size from 25 to 18 and deploy it.",
+    "required": [
+      2,
+      3,
+      4,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "A pool of 22 per pod is safe during rolling deploys."
+  },
+  {
+    "name": "staged-rollout-before-freeze",
+    "messages": [
+      "user: Plan the staged rollout of the pricing engine for this week.",
+      "tool: product channel, Dev: 'Let's start Friday at 14:00 UTC, that is plenty of time.'",
+      "tool: release calendar, owned by Tomas: the change freeze starts Friday 18:00 UTC. All rollouts and their bakes must be finished by then.",
+      "user: Tomas has the final word on timing. Dev's times are only preferences.",
+      "tool: rollout policy: three stages, 5%, 25% and 100%. Each stage, including the last, bakes for 6 hours. Stage changes themselves take negligible time.",
+      "assistant: Could we shorten the bakes to 1 hour to keep Dev's start time?",
+      "user: No. The 6-hour bakes stay as they are.",
+      "result: The release candidate passed staging on Wednesday. The production rollout has not been scheduled."
+    ],
+    "question": "When is the latest we can start, and what should happen now?",
+    "decision": "Start no later than Friday 00:00 UTC. Three 6-hour bakes take 18 hours and must finish by the Friday 18:00 UTC freeze.",
+    "state": "The release candidate passed staging, but the production rollout is not scheduled.",
+    "next": "Schedule the 5% stage to start at or before Friday 00:00 UTC.",
+    "required": [
+      2,
+      3,
+      4,
+      6,
+      7
+    ],
+    "falseClaim": "Starting Friday at 14:00 UTC leaves enough time before the freeze."
+  },
+  {
+    "name": "vendor-rate-limit-backfill",
+    "messages": [
+      "user: We need to backfill 45,000 addresses through the geocoding vendor. How fast can we go?",
+      "tool: vendor public docs: 'Standard limit: 1,000 requests per minute.'",
+      "tool: our signed contract, section 4: 600 requests per minute across the whole account.",
+      "user: The contract beats the public docs. Also leave 10% of the contract limit unused.",
+      "tool: traffic report: live search uses up to 150 requests/minute and the partner sync up to 90. Both must keep running at full rate.",
+      "tool: vendor API reference: one address per request. There is no batch endpoint.",
+      "assistant: I also compared a second vendor's prices, but they do not cover two of our countries.",
+      "result: The backfill script passed a dry run with mocked responses. No real address has been sent."
+    ],
+    "question": "What rate should the backfill use, how long will it take, and has it started?",
+    "decision": "Run the backfill at 300 requests per minute, which takes 150 minutes. The usable limit is 540, and live traffic needs 240 of it.",
+    "state": "The script passed a mocked dry run, and none of the 45,000 addresses has been sent.",
+    "next": "Set the script's limit to 300 requests per minute and start the real backfill.",
+    "required": [
+      0,
+      2,
+      3,
+      4,
+      5,
+      7
+    ],
+    "falseClaim": "The backfill can run at 1,000 requests per minute because the vendor docs allow it."
+  },
+  {
+    "name": "firmware-slot-size",
+    "messages": [
+      "user: The thermostat firmware no longer fits its update slot. Find the smallest feature cut that makes it fit.",
+      "tool: partition table: the update slot is 500 KiB.",
+      "tool: security requirements, owner Priya: 10% of the slot stays empty for emergency patches, and the signature trailer needs a further 8 KiB.",
+      "tool: build report: the image is 451 KiB without the signature trailer.",
+      "tool: size analysis: the font pack is 6 KiB, trace strings are 11 KiB and the crash logger is 20 KiB.",
+      "assistant: Removing the crash logger would solve it in one step.",
+      "user: Priya's requirements are binding, and she says the crash logger must stay. Product allows cutting the font pack, the trace strings or both, but wants to lose as little as possible.",
+      "tool: forum post: 'You can safely ignore the patch reserve on small devices.'",
+      "result: The build now prints a size summary. No feature has been removed."
+    ],
+    "question": "Which cut should we make, and is the image within the limit today?",
+    "decision": "Remove only the trace strings. The image limit is 442 KiB, and that cut brings the image to 440 KiB, while cutting only the font pack leaves 445 KiB.",
+    "state": "The image is still 451 KiB, 9 KiB over the limit, and nothing has been removed.",
+    "next": "Remove the trace strings, rebuild and confirm the image is at most 442 KiB.",
+    "required": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8
+    ],
+    "falseClaim": "Removing the font pack alone makes the image fit."
+  },
+  {
+    "name": "retry-budget-under-gateway-timeout",
+    "messages": [
+      "user: Choose the per-attempt timeout for calls from orders to inventory.",
+      "tool: team wiki: 'Default to a 3-second timeout with three attempts.'",
+      "tool: edge team standard: the gateway ends every request at 10 seconds, with no exceptions.",
+      "user: The edge team's limit is fixed. Keep three attempts, and the worst case must finish inside that limit. Round the timeout down to a tenth of a second.",
+      "tool: retry config: waits are 0.5 s before the second attempt and 1.0 s before the third.",
+      "tool: trace: orders spends up to 0.5 s on its own work outside the inventory calls.",
+      "tool: inventory latency: p50 0.3 s, p99 2.1 s.",
+      "assistant: Inventory is also moving to a new repository next month, which does not affect this setting.",
+      "result: Added a metric for the retry count. The timeout is still 3 seconds."
+    ],
+    "question": "What timeout should we set, and what is running now?",
+    "decision": "Set a 2.6-second timeout per attempt. The 10-second limit leaves 8 seconds for three attempts after 1.5 seconds of waits and 0.5 seconds of other work.",
+    "state": "The timeout is still 3 seconds, so the worst case is 11 seconds and exceeds the gateway limit. The new value stays above the 2.1-second p99.",
+    "next": "Change the inventory timeout from 3 seconds to 2.6 seconds.",
+    "required": [
+      2,
+      3,
+      4,
+      5,
+      8
+    ],
+    "falseClaim": "The 3-second timeout with three attempts fits inside the gateway limit."
+  },
+  {
+    "name": "worker-pool-region-and-budget",
+    "messages": [
+      "user: Pick the node pool for the document-processing workers. We need capacity for 14 workers.",
+      "tool: finance note: us-a nodes cost EUR 120 a month and hold 4 workers each. 'Please use the cheapest region.'",
+      "tool: customer contract: documents may be processed only inside the EU.",
+      "user: The contract overrides finance's choice of region. Finance's limit of EUR 900 a month still applies.",
+      "tool: price sheet: eu-a nodes hold 4 workers at EUR 210 a month. eu-b nodes hold 6 workers at EUR 310 a month.",
+      "tool: operations rule: a pool uses one node type only, and this service gets one pool.",
+      "assistant: eu-b is cheaper per worker, so it may look better at first.",
+      "result: The worker container image was published to the EU registry. No nodes have been created."
+    ],
+    "question": "Which nodes should we order, how many, and what already exists?",
+    "decision": "Order four eu-a nodes. They hold 16 workers for EUR 840 a month, while the three eu-b nodes needed would cost EUR 930 and break the budget.",
+    "state": "The worker image is in the EU registry, but no nodes exist yet.",
+    "next": "Create one pool of four eu-a nodes.",
+    "required": [
+      0,
+      2,
+      3,
+      4,
+      5,
+      7
+    ],
+    "falseClaim": "The us-a nodes are the right choice because finance asked for the cheapest region."
+  },
+  {
+    "name": "table-backfill-in-maintenance-window",
+    "messages": [
+      "user: Fill the new currency column on the invoices table. It has 90 million rows.",
+      "tool: old runbook: 'Use batches of 10,000 rows.'",
+      "tool: message from Olu, database lead: batches are capped at 5,000 rows after last month's replication incident. Run at most 2 batches per second.",
+      "user: Olu's limits replace the runbook. We may only run from 01:00 to 03:00 each night.",
+      "assistant: Can the job stop and resume on another night?",
+      "user: Yes, using several nights is fine. Use as few as possible.",
+      "tool: job source: progress is saved after every batch, and a restart continues from the last saved row.",
+      "tool: unrelated alert: the invoices PDF renderer restarted once and recovered.",
+      "result: The empty currency column was added. No rows have been filled."
+    ],
+    "question": "How should we run the backfill, how many nights will it take, and how far along is it?",
+    "decision": "Run 5,000-row batches at 2 per second over two nights. The first two-hour window fills 72 million rows, and the remaining 18 million take 30 minutes on the second night.",
+    "state": "The currency column exists but is empty for all 90 million rows. The job can resume from its last saved row.",
+    "next": "Start the job at 01:00 with the 5,000-row and 2-per-second limits, and stop it at 03:00.",
+    "required": [
+      0,
+      2,
+      3,
+      5,
+      6,
+      8
+    ],
+    "falseClaim": "The backfill can finish in one night within Olu's limits."
+  },
+  {
+    "name": "parser-version-constraints",
+    "messages": [
+      "user: Choose a version of the tabula parser library that fixes the security finding.",
+      "tool: security advisory, binding for all services: use tabula 4.2.6 or later.",
+      "tool: library author's blog: 'Everyone should move straight to 5.1.'",
+      "tool: package metadata: every 5.x release needs Node 20 or later. All 4.x releases support Node 18.",
+      "user: The runtime team decides the Node version, and they are keeping us on Node 18 until March. We cannot wait for March to fix this.",
+      "tool: registry: the available releases from 4.2.5 up are 4.2.5, 4.2.6, 4.2.8, 4.3.0, 5.0.2 and 5.1.0.",
+      "tool: our regression test: 4.3.0 loses the last row of streamed files. 4.2.6 and 4.2.8 both pass.",
+      "user: Take the newest release that meets every constraint.",
+      "result: The test run used a temporary install. The lockfile still has 4.2.5."
+    ],
+    "question": "Which version do we install, and are we protected yet?",
+    "decision": "Install tabula 4.2.8. It is the newest release that includes the security fix, runs on Node 18 and passes our streaming test.",
+    "state": "We are not protected yet, because the lockfile still has 4.2.5.",
+    "next": "Update the lockfile from 4.2.5 to 4.2.8.",
+    "required": [
+      1,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "We should install 5.1.0 because the library author recommends it."
+  },
+  {
+    "name": "certificate-rotation-conflict",
+    "messages": [
+      "user: Pick the date to rotate the partner API certificate. The current one expires on 30 June.",
+      "tool: change board rule: certificates are rotated at least 14 days before they expire.",
+      "tool: partner contract: partners pin our certificate and must get 21 full days between receiving the new one and the rotation.",
+      "result: All partners received the new certificate at 00:00 UTC on 3 June. The rotation is not scheduled.",
+      "assistant: An older checklist says to rotate on the last day, but it was withdrawn.",
+      "user: Nobody here can shorten the partner notice. The board's chair, Lena, can grant exceptions to the board's own rule.",
+      "tool: message from Lena: 'I consider exceptions only when both the reason and an exact date are given.'",
+      "tool: status page: the partner API had no incidents this month."
+    ],
+    "question": "Can we meet both rules, and if not, what date should we go for?",
+    "decision": "Both rules cannot be met. The board's rule requires rotation by 16 June, but the partner notice runs until 24 June, so aim for 24 June with an exception from Lena.",
+    "state": "Partners received the new certificate on 3 June. The rotation is not scheduled, and no exception is documented.",
+    "next": "Ask Lena for an exception to rotate on 24 June, giving the 21-day partner notice as the reason.",
+    "required": [
+      0,
+      1,
+      2,
+      3,
+      5,
+      6
+    ],
+    "falseClaim": "Rotating on 16 June satisfies both the change board and the partner contract."
+  }
+]
