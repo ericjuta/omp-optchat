@@ -17,6 +17,19 @@ export function grade(id:string, answer:string, r:Review){
  const score=[r.decision,r.state,evidence,r.next].filter(Boolean).length;
  return {score,evidence,misleading:r.misleading,pass:score===4&&!r.misleading};
 }
+/** Maps an answer's bracketed archive labels to source indices and checks quoted spans. */
+export function attribution(id:string,answer:string){
+ const item=panel().find(x=>x.id===id);
+ if(!item||!answer.trim()) throw Error('invalid answer');
+ const {full}=archive(id,item.story.messages);
+ const index=new Map(full.map((record,i)=>[record.split(' ')[0].slice(1,-1),i]));
+ const cited=[...new Set([...answer.matchAll(/\[([^\[\]]*)\]/g)].flatMap(m=>m[1].split(/[,\s]+/))
+  .filter(token=>/^[0-9a-f]{10}$/.test(token)).map(token=>index.get(token))
+  .filter((i):i is number=>i!==undefined))].sort((a,b)=>a-b);
+ const quotes=[...answer.matchAll(/["“`]([^"”`\n]{12,})["”`]/g)].map(m=>m[1].trim())
+  .map(quote=>({quote,indices:cited.filter(i=>item.story.messages[i].includes(quote))}));
+ return {cited,missing:item.story.required.filter(i=>!cited.includes(i)),quotes};
+}
 export type Arm='full'|'recent'|'optchat';
 export type Answer={id:string;arm:Arm;answer:string};
 export function blind(rows:Answer[],salt:string){

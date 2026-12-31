@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { archive, bytes, panel, trials, freeze } from '../evals/continuation.ts';
-import { blind, grade, paired, type Answer } from '../evals/continuation-grade.ts';
+import { attribution, blind, grade, paired, type Answer } from '../evals/continuation-grade.ts';
 
 test('all triples use identical questions, no answers, and a whole-record suffix',()=>{
  const rows=trials();
@@ -31,6 +31,23 @@ test('quote, reviewer support and misleading veto are all necessary',()=>{
  expect(grade(id,answer,{...review,supported:false}).pass).toBe(false);
  expect(grade(id,answer,{...review,quotes:quotes.slice(1)}).pass).toBe(false);
  expect(grade(id,'no source',review).pass).toBe(false);
+});
+
+test('attribution maps answer labels to sources and verifies quotes',()=>{
+ const {story,id}=panel()[0];
+ const {full}=archive(id,story.messages);
+ const [a,b]=story.required;
+ const answer=`see ${full[a].split(' ')[0]} and [${full[b].split(' ')[0].slice(1,-1)}, 0000000000] "${story.messages[b]}"`;
+ const result=attribution(id,answer);
+ expect(result.cited).toEqual([a,b].sort((x,y)=>x-y));
+ expect(result.missing).toEqual(story.required.filter(i=>i!==a&&i!==b));
+ expect(result.quotes).toEqual([{quote:story.messages[b],indices:[b]}]);
+ const wrong=attribution(id,`${full[a].split(' ')[0]} "${story.messages[b]}"`);
+ expect(wrong.quotes).toEqual([{quote:story.messages[b],indices:[]}]);
+ const bare=attribution(id,'no labels or quotes here');
+ expect(bare.cited).toEqual([]);
+ expect(bare.missing).toEqual(story.required);
+ expect(()=>attribution(id,'  ')).toThrow();
 });
 
 test('blind packets omit arm labels; incomplete groups never add wins',()=>{
