@@ -100,3 +100,35 @@ The third row takes up to four latest user requests per development history with
 **Read limits.** All five partial calls came from **one history**. Each stopped at the 32 MiB read allowance. One more identical query on each index advanced coverage by reading another 6,060,148 bytes per call, then reached the 64 MiB index accounting limit. None completed or changed target recovery. Do not infer a general failure rate or automatically retry. A partial result is not proof of absence.
 
 **Checks.** Both replays matched. Unlike the earlier text-only diagnostic, this one uses `readSourcePage` with traversal charges and preserves result links for recursion filtering. It does not reconstruct all work metadata. For each complete query we checked the replayed control against cold `gatherEvidence` for match count, returned ranges, text, order and scores. Partial calls keep the production result. No oversized or spanning query required exclusion. The offline sort runs outside the live deadline. These results say nothing about production latency, spend or supported answers. The 22 reserve histories remain unscored.
+
+## Does making room for recent records help?
+
+**Reject the change.** It removed one side of a conflict from a tool response. It also returned a passing check without the call that identifies what passed. There was no paid model comparison. Neither observation shows a model would have acted on the incomplete evidence.
+
+`resume.ts` runs one cold `gatherEvidence` call per request. It compares its ranked passages with two other selections from that same traversal. **Mix** keeps the first four ranked passages, then considers the last two whole user messages and last two whole results linked to tool calls, newest first within each group. It skips duplicates and refills from the ranking. **Recent** uses the last eight whole records that fit one page, newest first. Neither includes recursive memory records. All three allow eight passages of up to 2,048 bytes each and 16,384 total text bytes. Actual bytes differ. On incomplete or termless calls, both alternatives return the cold result. This is an offline selection test, not a comparison of latency, tool invocation, extraction or final answers.
+
+### What a handoff could cite
+
+We checked the listed sources in [six short examples](tasks.md) and [six longer fictional histories](stress.md). Each row counts tool responses that contain **every** listed record in full. The selectors do not see the reference sets. `sets.ts` reports the missing source IDs in document order. Two writers supplied the longer cases without the selection recipe. These cases are development checks, not independent gold. All the fictional histories are short enough to fit in a view. A tool omission need not imply a prompt omission.
+
+| Cases | Cold ranking | Mix | Recent |
+| --- | ---: | ---: | ---: |
+| Short, 4–6 records | 3/6 | 6/6 | 6/6 |
+| Longer, 16–18 records | 2/6 | 1/6 | 0/6 |
+
+Recent returns the entire short history. That easy comparison hides the failure on the longer cases. In the tide export, cold returned IDs 4 and 9. Mix kept 4 (as-logged names) and lost 9 (short codes, equal authority). Recent lost 4. On the irrigation board, Mix added the passing test result (12) but not the command (11) that shows the check ran on revision B, not the required revision C. A link to 11 alone is not the text of the command. These are concrete reasons not to substitute recent records for ranked ones.
+
+### What was already in the view?
+
+Two local runs reproduced the same 109 sampled user turns across 37 development histories. They are not necessarily requests to resume work. We excluded 11 by a request pattern, then 33 without an earlier user record matching the keyword list. The pattern is not privacy clearance. A missing keyword does not mean there is no constraint. The remaining 65 turns came from 28 histories. Five of six incomplete calls had no query terms. The alternatives used the unchanged result on all six. Across 59 complete calls, Mix displaced 206 ranked ranges (395,410 text bytes) on 54 calls. Not all displaced text is relevant.
+
+Five of the 65 reconstructed views exceeded the 128,000-byte serialized cap. We exclude them from view comparisons. The **latest** target is the most recent earlier user record with a word such as “keep” or “only.” **Older** selects the nearest such record followed by at least 128,000 bytes of raw message text. Targets can overlap. Neither measures active instructions. We count the full text in its covering view line after flattening line breaks, or in a single complete tool passage. This misses paraphrases and does not establish relevance. The view reconstruction uses stored summaries, not historical on-wire prompts. It excludes live rules and prefetch.
+
+| Target | Turns | Quoted in view | Full passage: cold / mix / recent | Added beyond view: cold / mix / recent |
+| --- | ---: | ---: | ---: | ---: |
+| Latest | 60 | 19 | 0 / 9 / 1 | 0 / 2 / 0 |
+| Older | 55 | 16 | 0 / 5 / 0 | 0 / 1 / 0 |
+
+The initial 4/65 counted **any** user passage containing a keyword. Four included a keyword in the latest target, three in an older target. None supplied a full target in one passage on the in-budget turns. Only 39/60 latest and 37/55 older targets fit one page. Five calls in each row used the fallback. Excluding fallback leaves 55 latest and 50 older turns. Of these, 19 latest and 20 older targets fit a page and were not already quoted. Mix added 2 and 1 respectively. The corresponding history counts (better / worse / tied versus cold beyond the view) were 2 / 0 / 26 and 1 / 0 / 26. Trimming edge whitespace did not change view counts. Restricting the sample to first occurrences of normalized questions longer than three words left 39 calls, 37 in-budget views and 32 older targets. The added counts remained 2 and 1.
+
+The single older gain does not outweigh the lost complete source set in the longer fixtures. Under the predeclared decision rule the mix fails. Do not retune it on these cases. Keep the 22 reserve histories sealed. No model answered these private requests as part of this experiment.

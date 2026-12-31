@@ -25,7 +25,7 @@ function memoryCall(m: RecordText) {
 }
 
 // Apply the same recursion filter even when counting records beyond a cold read limit.
-function excluded(prefix: readonly RecordText[], id: number) {
+export function excluded(prefix: readonly RecordText[], id: number) {
   const m = prefix[id]!;
   return memoryCall(m) || (m.kind === 'echo' && (MEMORY_RESULT_MARKS.some(mark => m.text.startsWith(mark)) ||
     (m.resultFor !== undefined && m.resultFor < id && memoryCall(prefix[m.resultFor]!))));

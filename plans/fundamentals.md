@@ -8,6 +8,8 @@ Find which old engineering details disappear and whether a different allocation 
 
 ## Progress
 
+- [x] (2026-12-31 02:10Z) Audit the 65-turn screen against the reconstructed view. Compare source sets, verify displacement and check whether any improvement warrants testing answers.
+
 - [x] (2026-12-31 01:09Z) Test intact identifiers in tied passages, measure the limit of ranking without the identifier, and check synthetic merged-tree wiring. Two runs matched. Typecheck and 47 focused tests passed.
 - [x] (2026-12-31 01:13Z) Trace only read-limited calls with the same identity and limits. All five advanced once and stopped at index capacity. Verify the results twice and document the rejection.
 
@@ -22,6 +24,8 @@ Find which old engineering details disappear and whether a different allocation 
 
 ## Surprises & Discoveries
 
+The short examples fit entirely in eight passages. On longer invented cases the mix removed one side of an unresolved conflict. On sampled turns, seven of its nine complete latest-record hits were already quoted in their covering view lines. Four keyword hits in the initial 65 calls were not full-record hits.
+
 Five cold calls across panels stopped at the traversal budget, not the time limit. All three partial natural requests still returned a matching passage. No actual user request benefited from an exact tie-break. The answer-supplied arm alone improved. Existing literal search located all 17 answer-supplied records.
 
 The checkout has no prior real40 snapshots. The local inventory has 113 view files, including ten histories over 6,800 messages. Do not rebuild or edit existing evals.
@@ -31,6 +35,14 @@ With cues from the answer neighborhood, lexical retrieval found all identifiers 
 Review found that a fixed-width control merged even short histories. Settled byte-based reconstruction changes the real-turn result to 1/16 vs 2/16. One more case exceeds the serialized cap. It does not change the decision.
 
 ## Decision Log
+
+Decision (2026-12-31, after comparison): reject the mix and do not start a paid answer test. It lost one reference set and gained none on the longer cases. One additional older quote is not evidence of better decisions. Report missing call context, fallback denominators and one-page eligibility separately. Keep all defaults.
+
+Decision (2026-12-31, maintainer, before the source-set comparison): keep transcripts local. Use the same private development queue, not the old reserve. No new calls to evaluation providers for this check. Eric allowed spend; retain a $30 ceiling for this round, not an obligation to spend. Do not send development chats or treat them as blind cases.
+
+Compare the cold evidence result with a mix: keep the first four passages, then include the last two whole user records and last two whole linked results that fit one page each, then refill from the ranking. Also compare the last eight whole eligible records. Apply the same passage and text byte ceilings, not a claim of equal cost. Fall back to control on incomplete or termless queries. Do not admit marked or linked memory results. Report displaced ranges and distinguish evidence in the approximate view from evidence added by the tool. The private targets are the latest earlier human record with a directive word and the nearest such record followed by at least 128,000 raw bytes. They need not be relevant. Keep short requests and repetitions in the original screen and show the narrower subset separately.
+
+Use the six calibration examples in `evals/fundamentals/tasks.md` as a sanity check. Separately obtain six longer invented cases from two authors without giving them the policy. Check the necessary sources before comparing selections. Count only complete required sets of original records, not generated answers. Reject the mix for live testing if it loses any complete set versus cold evidence, fails to beat both baselines on longer cases, or fails to add older targets beyond the view and control on more histories than it regresses. No retuning on those results. Passing would still require independent reviewed tasks. Test with `bun test tests/fundamentals*.test.ts`, `bun run typecheck` and two matching runs of the new screen.
 
 Decision (2026-12-31, maintainer, after the tie screen): reject promotion. It failed the natural-request criterion and buried a correction on a fixture. Investigate the cold read limit separately without changing ranking or advising automatic retries. Repeat only if the prior call stopped at the read limit. Keep the same reader, identity, request and cutoff. Report progress, final completeness, lost and gained targets and extra reads per panel. Do not combine returned passages across calls. Stop at three total calls, completeness, any other stop cause or no progress. This experiment cannot establish latency or whether a live client would repeat the query.
 
@@ -117,3 +129,14 @@ Revision 4: `round2.ts` runs `leafAudit` and `state` on development only. Two id
 ### Revision 8 — tie-break and read-limit diagnostics
 
 Run `ties.ts` as above. It observes a fresh production evidence query, checks the replayed control, and returns aggregate counts for `turn`, `answerSupplied` and `named`. Compare `control` with `candidate`, subtract `partialHits` for complete-only results, and check `readLimitedStores`. Expect one such history and no change to hits on actual questions. The earlier `source.ts` screen intentionally retains its text-only adapter. See `evals/fundamentals/report.md` for the distinction. `tests/fundamentals-merge.test.ts` checks propagation and the opt-out with scripted rebuilds. One earlier loopback test exceeded Bun's five-second outer deadline during a concurrent replay and passed separately. Allow 15 seconds for two isolated hosts without changing inner deadlines. Final focused checks: 48 tests passed, typecheck clean and two aggregate outputs identical. No provider calls or product changes.
+
+### Revision 9 — recent records versus the sources needed together
+
+From the repository root run:
+
+    bun evals/fundamentals/sets.ts
+    bun evals/fundamentals/resume.ts .verify/fundamentals-v1/index.json 6c63b90b88213754e9787da12a938effb252f8ca58e18864ab355c9435fb0d62 ffdc295822e1cae675636cd0c73b3c58099bc4426ad5daa5d49a790c500b917c
+
+`sets.ts` reads only the fictional examples in `tasks.md` and `stress.md`. The third longer case must show no cold omissions and missing record 9 for the mix. `resume.ts` is local only. It checks the original manifest and regenerates the private queue in memory from development histories, verifying the queue digest before printing totals. Order noninitial nonblank user turns by the SHA-256 of `resume-dev-1:store:cut`. Take up to three per history, skipping duplicate prefixes. Hash through the request, but allow only prior evidence. Stop on digest mismatch. Never replace the manifest with a new sample to complete this step.
+
+Two runs matched. Expect 109 selected turns, 65 after filters, 59 complete calls and one older full quote added beyond the view. See `evals/fundamentals/report.md` for denominators and limits. `bun test tests/fundamentals*.test.ts` passed 55 tests and `bun run typecheck` passed. No release or provider evaluation. If future work has independent source-reviewed cases, assess the answer, not just these lexical proxies.
