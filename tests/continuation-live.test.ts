@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {Meter,compressorFallback,reconcile,type LedgerRow} from '../evals/continuation-live.ts';
+import {Meter,compressorFallback,reconcile,toolReply,type LedgerRow} from '../evals/continuation-live.ts';
 import {review} from '../evals/continuation-review.ts';
 test('pending calls count and unknown spend stops dispatch',()=>{
  const m=new Meter();const settle=m.reserve(100,100);expect(()=>settle(null)).toThrow();expect(()=>m.reserve(10,10)).toThrow();
@@ -26,6 +26,19 @@ test('reconcile separates settled, unpaired, late and missing receipts',()=>{
  expect(late.late).toEqual([2]);
  expect(late.missing).toEqual([3]);
  expect(late.spend).toBeCloseTo(0.03,10);
+});
+test('a failed tool call comes back as the reply instead of ending the run',async()=>{
+ const call=(name:string,args:string)=>({function:{name,arguments:args}});
+ const lookup=async(name:string,args:unknown)=>{
+  if(name!=='zoom') throw Error('unknown tool');
+  const {id,n}=args as {id:number;n:number};
+  if(id%n!==0) throw Error(`No line ${id}+${n}`);
+  return `records ${id}..${id+n-1}`;
+ };
+ expect(await toolReply(lookup,call('zoom','{"id":2,"n":2}'))).toBe('records 2..3');
+ expect(await toolReply(lookup,call('zoom','{"id":3,"n":2}'))).toBe('tool error: No line 3+2');
+ expect(await toolReply(lookup,call('zoom','not json'))).toStartWith('tool error:');
+ expect(await toolReply(lookup,call('search','{}'))).toBe('tool error: unknown tool');
 });
 test('a rejected compressor request stops the run and still settles the drain',async()=>{
  const {Drain}=await import('../evals/continuation-live.ts');

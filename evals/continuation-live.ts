@@ -57,6 +57,14 @@ export function reconcile(rows:LedgerRow[]){
   closedWith:close,
  };
 }
+/**
+ * Returns a tool's reply, or the tool's error as the reply. Production OMP hands a failed tool call back to
+ * the model so it can correct the arguments; an unaligned `zoom` must not end the run.
+ */
+export async function toolReply(lookup:(name:string,args:unknown)=>Promise<string>,call:{function:{name:string;arguments:string}}){
+ try{return await lookup(call.function.name,JSON.parse(call.function.arguments) as unknown)}
+ catch(e){return 'tool error: '+(e instanceof Error?e.message:'failed')}
+}
 /** Answers one compressor request and fails closed: a rejected request stops the run and yields no summary. */
 export function compressorFallback(drain:Drain,send:(messages:unknown[],kind:string,max:number)=>Promise<{content?:string}>,meter:Meter){
  return async (body:Record<string,unknown>)=>{
@@ -77,7 +85,17 @@ async function run(live:boolean){
   const db=await AuthStorage.create(process.env.HOME+'/.omp/agent/agent.db');
   try{await db.reload();key=await db.getApiKey('openrouter')??''}finally{db.close()}
   if(!key)throw Error('no route');
-  mkdirSync(dir,{mode:0o700});
+  mkdirSync(dir,{recursive:true,mode:0o700});
+ }
+ const rows:Answer[]=[];
+ if(live){
+  const text=await Bun.file(`${dir}/answers.jsonl`).text().catch(()=>'');
+  for(const line of text.trim().split('\n')) if(line) rows.push(JSON.parse(line) as Answer);
+  // A killed run leaves billed requests behind. Carry its spend and its unpaired reservations into the cap.
+  const ledger=await Bun.file(`${dir}/ledger.jsonl`).text().catch(()=>'');
+  const earlier=reconcile(ledger.trim()?ledger.trim().split('\n').map(line=>JSON.parse(line) as LedgerRow):[]);
+  meter.spent=earlier.spend+earlier.unpairedKnown;
+  if(meter.spent>27)throw Error('ceiling reached');
  }
  let trial='',seq=0;
  async function send(messages:unknown[],kind:string,max:number,allow=false):Promise<{content?:string;tool_calls?:{id:string;function:{name:string;arguments:string}}[]}>{
@@ -95,13 +113,15 @@ async function run(live:boolean){
    return data.choices[0].message;
   }catch(e){meter.stopped=true;throw Error(e instanceof Error&&/^HTTP \d+$/.test(e.message)?e.message:'dispatch or accounting failure')}
  }
- const rows:Answer[]=[];
- for(const t of trials().slice(live?answered:0,live?90:3)){
-  if(rows.length%3===0&&meter.spent>27)break;
+ const answeredTrials=new Set(rows.map(row=>row.id+'-'+row.arm));
+ for(const [index,t] of trials().entries()){
+  if(live&&(index<answered||answeredTrials.has(t.id+'-'+t.arm)))continue;
+  if(!live&&index>=3)break;
+  if(meter.spent>27)break;
   trial=t.id+'-'+t.arm;
   const drain=new Drain(),h=new Harness(),ack='Archive received.';
   try{
-   let archive=t.records.join('\n');let lookup:((name:string,args:any)=>Promise<string>)|undefined;
+   let archive=t.records.join('\n');let lookup:((name:string,args:unknown)=>Promise<string>)|undefined;
    if(t.arm==='optchat'){
     const compressor=await startCompressorServer([],compressorFallback(drain,send,meter));h.servers.push(compressor);
     const {host}=await h.open({compressor,flags:{'optchat-view-bytes':'128000'}});
@@ -109,14 +129,19 @@ async function run(live:boolean){
     const closed=[...prefix,host.assistant(ack)];await host.fire('agent_end',{messages:closed,willContinue:false});
     archive=JSON.parse(viewContent(messagesOf(await host.context([...closed,host.user(t.prompt)])))).map((p:any)=>p.text).join('');
     if(!compressor.bodies.length||!archive.includes('0+')||meter.stopped)throw Error('compression failed');
-    lookup=async(name,args)=>{if(!['zoom','chat_search'].includes(name))throw Error('unknown tool');return host.callTool(name,args)};
+    lookup=async(name,args)=>{
+     if(!['zoom','chat_search'].includes(name))throw Error('unknown tool');
+     if(typeof args!=='object'||args===null)throw Error('invalid arguments');
+     // The guard above establishes the shape the host expects.
+     return host.callTool(name,args as Record<string,unknown>);
+    };
    }
    const messages:any[]=[{role:'user',content:archive},{role:'assistant',content:ack},{role:'user',content:t.prompt}];
    for(let turn=0;turn<=4;turn++){
     const m=await send(messages,'answer',1400,!!lookup&&turn<4);
     if(!m.tool_calls?.length){if(!m.content?.trim())throw Error('empty');const row={id:t.id,arm:t.arm,answer:m.content};rows.push(row);if(live)log('answers',row);break}
     if(!lookup||turn===4)throw Error('unexpected tool');messages.push(m);
-    for(const c of m.tool_calls){const text=await lookup(c.function.name,JSON.parse(c.function.arguments));messages.push({role:'tool',tool_call_id:c.id,content:text.slice(0,16384)});if(live)log('tools',{trial,name:c.function.name,bytes:text.length})}
+    for(const c of m.tool_calls){const text=await toolReply(lookup,c);messages.push({role:'tool',tool_call_id:c.id,content:text.slice(0,16384)});if(live)log('tools',{trial,name:c.function.name,bytes:text.length,error:text.startsWith('tool error:')})}
    }
   }finally{try{await h.close()}finally{await drain.wait()}}
   console.log(trial,meter.spent);if(meter.stopped||meter.pending>1e-7)throw Error('stop');
