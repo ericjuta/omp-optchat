@@ -54,6 +54,22 @@ The pilot's citation verdicts came from reviewers who mapped answer labels to so
 
 Regrade of the saved pilot answers (no provider calls, no spend): full cited [0,1,3,4,5,6,7] with nothing missing; OptChat cited [1,5,6,7], missing 4; recent cited [11,56], missing all four. All three had zero quoted spans. The evidence failure is therefore a missing verbatim quote, which the instruction requested, and not a missing source for the full arm. Keep the pilot's 3/4, 3/4 and 0/4 scores; the correction is to the reason.
 
+## Revision 4 — resume the remaining 29 triples (2026-12-31 UTC)
+
+Revision 3 left the run closed because five compressor receipts had no cost record. Eric's $30 ceiling covers the whole three-arm comparison, and the pilot spent $0.0900788 of it. The accounting gap is now closed in code, so the remaining 29 triples resume inside the same grant: no new allocation, no increase.
+
+What changed in `evals/continuation-live.ts`:
+
+- Each reservation journals its own `amount` (`Meter.last`) instead of only cumulative pending, so a missing receipt has a known size.
+- Each receipt journals `at`, the provider `generation` id when the response carries one, and the `x-request-id` header, so a receipt can be traced after the fact.
+- `reconcile(rows)` separates reservations that settled from those that did not, sums the known unpaired amounts, and reports receipts that arrive after a `close` row as late rather than missing.
+- `bun evals/continuation-live.ts --reconcile` prints that report and appends a `close` row listing the ids still unpaired, once per distinct set.
+- `compressorFallback(drain, send, meter)` is the run's own compressor fallback, so the fail-closed path is testable: a rejected request stops the run and yields no summary.
+
+Run against the pilot ledger, `--reconcile` reports 83 reservations, 78 receipts, $0.0900788 and ids 79–83 unpaired, and records them in a close row. That matches the manual count in the pilot follow-up, so the tool reproduces the known gap.
+
+The resume writes to a fresh directory (`.verify/continuation-live-v3`), skips the first triple that the pilot already answered, keeps the frozen panel and prompts, and stops at the same $30 ceiling. Grading stays model-based and correlated; it is not independent human labelling.
+
 ## Surprises & Discoveries
 
 83 dispatch reservations, 78 reported costs totaling $0.0900788. Five compressor reservations remained open. Actual billing unknown. The last accounted answer completed after more compressor dispatches. Closing the host did not guarantee completion of the separate provider fetches. The runner stopped before b0. No further evaluation requests. Added a drain for admitted compressor promises after host close. A synthetic regression checks delayed settlement, not live billing. The next study must isolate a new panel or skip this pilot, verify drainage and correct reviewer quote extraction before dispatch. Keep defaults unchanged.

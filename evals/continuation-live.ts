@@ -5,14 +5,16 @@ import {startCompressorServer} from '../tests/helpers/compressor-server.ts';
 import {freeze,trials} from './continuation.ts';
 import {frozen} from './continuation-run.ts';
 import type {Answer} from './continuation-grade.ts';
-const model='openai/gpt-4.1-mini', dir='.verify/continuation-live-v2';
+const model='openai/gpt-4.1-mini', dir='.verify/continuation-live-v3';
 const log=(file:string,data:unknown)=>appendFileSync(`${dir}/${file}.jsonl`,JSON.stringify(data)+'\n',{mode:0o600});
 export class Meter {
  spent=0; pending=0; stopped=false;
+ /** Amount reserved by the most recent call, so the caller can journal it before dispatch. */
+ last=0;
  reserve(bytes:number,max:number){
   const amount=((bytes+4096)*0.4+max*1.6)/1e6;
   if(this.stopped||!Number.isSafeInteger(bytes)||bytes<1||!Number.isSafeInteger(max)||max<1||this.spent+this.pending+amount>30){this.stopped=true;throw Error('budget stop')}
-  this.pending+=amount;
+  this.last=amount;this.pending+=amount;
   let done=false;
   return (cost:unknown)=>{
    if(done||typeof cost!=='number'||!Number.isFinite(cost)||cost<=0||cost>amount){this.stopped=true;throw Error('unknown or excess cost')}
@@ -30,45 +32,78 @@ export class Drain {
  }
  async wait(){while(this.active.size)await Promise.allSettled([...this.active])}
 }
+export type LedgerRow={id?:number;kind:string;amount?:number;spent?:number;usage?:Record<string,unknown>;at?:number;generation?:string|null;requestId?:string|null;missing?:number[]};
+/**
+ * Separates reservations that got a receipt from those that did not. Receipts that arrive after a `close`
+ * row are late; ids the close listed that still have no receipt are missing.
+ */
+export function reconcile(rows:LedgerRow[]){
+ const open=new Map<number,number|null>(),receipts=new Map<number,string|null>();
+ let spend=0,close:number[]|undefined;
+ for(const row of rows){
+  if(row.kind==='close'&&Array.isArray(row.missing)){close=row.missing;continue}
+  if(typeof row.id!=='number')continue;
+  if(row.usage){receipts.set(row.id,row.generation??null);if(typeof row.spent==='number')spend=row.spent}
+  else open.set(row.id,typeof row.amount==='number'?row.amount:null);
+ }
+ const unpaired=[...open].filter(([id])=>!receipts.has(id)).map(([id,amount])=>({id,amount}));
+ return {
+  reserved:open.size,receipts:receipts.size,spend,unpaired,
+  unpairedKnown:unpaired.reduce((sum,row)=>sum+(row.amount??0),0),
+  unpairedUnknown:unpaired.filter(row=>row.amount===null).length,
+  late:(close??[]).filter(id=>receipts.has(id)),
+  missing:(close??[]).filter(id=>!receipts.has(id)),
+  closed:close!==undefined,
+  closedWith:close,
+ };
+}
+/** Answers one compressor request and fails closed: a rejected request stops the run and yields no summary. */
+export function compressorFallback(drain:Drain,send:(messages:unknown[],kind:string,max:number)=>Promise<{content?:string}>,meter:Meter){
+ return async (body:Record<string,unknown>)=>{
+  try{
+   if(!Array.isArray(body.messages)) throw Error('invalid compressor request');
+   return (await drain.track(send(body.messages,'compress',512))).content??'';
+  }catch{meter.stopped=true;return ''}
+ };
+}
 const meter=new Meter();
 const tools=['zoom','chat_search'].map(name=>({type:'function',function:{name,description:name==='zoom'?'Read n original records from zero-based id':'Find records by keyword',parameters:{type:'object',properties:name==='zoom'?{id:{type:'integer'},n:{type:'integer'}}:{text:{type:'string'},kind:{type:'string',enum:['user']}},required:name==='zoom'?['id','n']:['text','kind']}}}));
-function consumed():boolean{return true}
+/** The pilot answered the first triple; a resume continues after it instead of repeating it. */
+const answered=3;
 async function run(live:boolean){
  if(freeze()!==frozen) throw Error('panel changed');
  let key='';
  if(live){
-  if(consumed())throw Error('pilot allocation closed: no new dispatch');
   const db=await AuthStorage.create(process.env.HOME+'/.omp/agent/agent.db');
   try{await db.reload();key=await db.getApiKey('openrouter')??''}finally{db.close()}
   if(!key)throw Error('no route');
   mkdirSync(dir,{mode:0o700});
  }
  let trial='',seq=0;
- async function send(messages:any[],kind:string,max:number,allow=false):Promise<any>{
+ async function send(messages:unknown[],kind:string,max:number,allow=false):Promise<{content?:string;tool_calls?:{id:string;function:{name:string;arguments:string}}[]}>{
   if(!live)return {content:kind==='compress'?'Archive entry.':'fixture'};
   const body=JSON.stringify({model,messages,temperature:0,max_tokens:max,provider:{max_price:{prompt:0.4,completion:1.6}},...(allow?{tools}:{}),...(kind==='review'?{response_format:{type:'json_object'}}:{})});
   const settle=meter.reserve(Buffer.byteLength(body),max),id=++seq;
   try{
-   log('ledger',{id,trial,kind,reserved:meter.pending,spent:meter.spent});
+   log('ledger',{id,trial,kind,amount:meter.last,reserved:meter.pending,spent:meter.spent,at:Date.now()});
    const res=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',redirect:'error',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body,signal:AbortSignal.timeout(60000)});
    if(!res.ok)throw Error(`HTTP ${res.status}`);
    const data=await res.json() as any;
-   settle(data.usage?.cost);log('ledger',{id,trial,kind,usage:data.usage,model:data.model,spent:meter.spent});
+   settle(data.usage?.cost);
+   log('ledger',{id,trial,kind,usage:data.usage,model:data.model,spent:meter.spent,at:Date.now(),generation:typeof data.id==='string'?data.id:null,requestId:res.headers.get('x-request-id')});
    if(data.model!==model||!['stop','tool_calls'].includes(data.choices?.[0]?.finish_reason)) throw Error('invalid completion');
    return data.choices[0].message;
   }catch(e){meter.stopped=true;throw Error(e instanceof Error&&/^HTTP \d+$/.test(e.message)?e.message:'dispatch or accounting failure')}
  }
  const rows:Answer[]=[];
- for(const t of trials().slice(0,live?90:3)){
+ for(const t of trials().slice(live?answered:0,live?90:3)){
   if(rows.length%3===0&&meter.spent>27)break;
   trial=t.id+'-'+t.arm;
   const drain=new Drain(),h=new Harness(),ack='Archive received.';
   try{
    let archive=t.records.join('\n');let lookup:((name:string,args:any)=>Promise<string>)|undefined;
    if(t.arm==='optchat'){
-    const compressor=await startCompressorServer([],async body=>{
-     try{return (await drain.track(send(body.messages as any[],'compress',512))).content as string}catch{meter.stopped=true;return ''}
-    });h.servers.push(compressor);
+    const compressor=await startCompressorServer([],compressorFallback(drain,send,meter));h.servers.push(compressor);
     const {host}=await h.open({compressor,flags:{'optchat-view-bytes':'128000'}});
     const prefix=t.records.map(text=>host.user(text));await host.context(prefix);
     const closed=[...prefix,host.assistant(ack)];await host.fire('agent_end',{messages:closed,willContinue:false});
@@ -86,6 +121,19 @@ async function run(live:boolean){
   }finally{try{await h.close()}finally{await drain.wait()}}
   console.log(trial,meter.spent);if(meter.stopped||meter.pending>1e-7)throw Error('stop');
  }
- if(live){const {review}=await import('./continuation-review.ts');trial='blind';log('report',await review(rows,async prompt=>(await send([{role:'user',content:prompt}],'review',2048)).content))}
+ if(live){const {review}=await import('./continuation-review.ts');trial='blind';log('report',await review(rows,async prompt=>(await send([{role:'user',content:prompt}],'review',2048)).content??''))}
 }
-if(import.meta.main){const mode=process.argv.slice(2).join(' ');if(!['--fixture','--live-best-effort-30'].includes(mode))throw Error('explicit mode required');await run(mode!=='--fixture')}
+/** Reads the run's ledger, prints the reconciliation, and records which ids were unpaired at this close. */
+async function reconcileRun(){
+ const file=`${dir}/ledger.jsonl`,text=await Bun.file(file).text().catch(()=>'');
+ const rows=text.trim()?text.trim().split('\n').map(line=>JSON.parse(line) as LedgerRow):[];
+ const report=reconcile(rows),unpaired=report.unpaired.map(row=>row.id);
+ if(unpaired.length&&unpaired.join()!==(report.closedWith??[]).join()) log('ledger',{kind:'close',at:Date.now(),missing:unpaired});
+ console.log(JSON.stringify(report,null,1));
+}
+if(import.meta.main){
+ const mode=process.argv.slice(2).join(' ');
+ if(mode==='--reconcile') await reconcileRun();
+ else if(!['--fixture','--live-best-effort-30'].includes(mode)) throw Error('explicit mode required');
+ else await run(mode!=='--fixture');
+}

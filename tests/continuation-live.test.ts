@@ -1,9 +1,41 @@
 import {test,expect} from 'bun:test';
-import {Meter} from '../evals/continuation-live.ts';
+import {Meter,compressorFallback,reconcile,type LedgerRow} from '../evals/continuation-live.ts';
 import {review} from '../evals/continuation-review.ts';
 test('pending calls count and unknown spend stops dispatch',()=>{
  const m=new Meter();const settle=m.reserve(100,100);expect(()=>settle(null)).toThrow();expect(()=>m.reserve(10,10)).toThrow();
  const n=new Meter();n.reserve(50000000,100);expect(()=>n.reserve(50000000,100)).toThrow();
+});
+test('reconcile separates settled, unpaired, late and missing receipts',()=>{
+ const rows:LedgerRow[]=[
+  {id:1,kind:'answer',amount:0.01,spent:0},
+  {id:1,kind:'answer',usage:{cost:0.01},spent:0.01,generation:'gen-1'},
+  {id:2,kind:'compress',amount:0.02,spent:0.01},
+  {id:3,kind:'compress',spent:0.01},
+ ];
+ const open=reconcile(rows);
+ expect(open.reserved).toBe(3);
+ expect(open.receipts).toBe(1);
+ expect(open.unpaired).toEqual([{id:2,amount:0.02},{id:3,amount:null}]);
+ expect(open.unpairedKnown).toBeCloseTo(0.02,10);
+ expect(open.unpairedUnknown).toBe(1);
+ expect(open.closed).toBe(false);
+ const closed=reconcile(rows.concat({kind:'close',missing:[2,3]}));
+ expect(closed.missing).toEqual([2,3]);
+ expect(closed.late).toEqual([]);
+ const late=reconcile(rows.concat({kind:'close',missing:[2,3]},{id:2,kind:'compress',usage:{cost:0.02},spent:0.03,generation:'gen-2'}));
+ expect(late.late).toEqual([2]);
+ expect(late.missing).toEqual([3]);
+ expect(late.spend).toBeCloseTo(0.03,10);
+});
+test('a rejected compressor request stops the run and still settles the drain',async()=>{
+ const {Drain}=await import('../evals/continuation-live.ts');
+ const drain=new Drain(),meter=new Meter();
+ const fallback=compressorFallback(drain,async()=>{throw Error('transport down')},meter);
+ expect(await fallback({messages:[]})).toBe('');
+ expect(meter.stopped).toBe(true);
+ await drain.wait();
+ expect(drain['active'].size).toBe(0);
+ expect(await fallback({notMessages:true})).toBe('');
 });
 test('fresh review on disagreement',async()=>{
  let calls=0;const result=await review([{id:'a0',arm:'full',answer:'unknown'}],async prompt=>{expect(prompt).not.toContain('"arm":');return JSON.stringify({decision:++calls===2,state:false,next:false,misleading:false,supported:false,quotes:[]})});expect(result.disagreements).toBe(1);expect(calls).toBe(3);
