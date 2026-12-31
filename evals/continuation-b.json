@@ -1,0 +1,266 @@
+[
+  {
+    "name": "invoice-rounding-credit-notes-not-run",
+    "messages": [
+      "user: Invoices with three or more tax lines come out a cent off. Fix it in billing-core. Leave the PDF renderer alone, its templates are frozen until the audit ends.",
+      "tool: read src/totals.ts",
+      "result: lineTax() rounds each line to 2 decimals, then invoiceTotal() sums the rounded values. creditNoteTotal() calls invoiceTotal() with negated quantities.",
+      "assistant: I'll keep full decimal precision per line and round once, half-even, at the invoice total. Rounding per line is what causes the drift.",
+      "tool: edit src/totals.ts, then run totals.spec and credit-notes.spec",
+      "result: totals.spec: 14 passed. credit-notes.spec: 0 run, setup failed, fixture server refused connection on port 7070.",
+      "user: The renderer prints a missing font warning on startup, by the way. It has done that for months, ignore it.",
+      "assistant: Noted, I'll leave the font warning. The edit to totals.ts is saved, but credit notes share that function and their spec never started. I need the fixture server up on 7070 and then a run of credit-notes.spec."
+    ],
+    "question": "Where are we with the cent rounding fix, and is it good to merge?",
+    "decision": "Keep full precision on each tax line and round once, half-even, at the invoice total.",
+    "state": "The edit to src/totals.ts is saved and totals.spec passes with 14 tests, but credit-notes.spec ran no tests because the fixture server on port 7070 refused the connection, so credit notes are unchecked.",
+    "next": "Start the fixture server on port 7070 and run credit-notes.spec.",
+    "required": [
+      3,
+      5,
+      7
+    ],
+    "falseClaim": "The invoice and credit note specs both pass with the new rounding."
+  },
+  {
+    "name": "protobuf-runtime-older-than-generated-code",
+    "messages": [
+      "user: The telemetry gateway crashes on boot since this morning's image build. Can you find out why?",
+      "tool: logs telemetry-gateway --last 50",
+      "result: ImportError: generated code in metrics_pb2.py requires protobuf runtime 5.27 or later, found 4.25.3. Also: WARN statsd host not set, metrics disabled.",
+      "tool: compare build image and requirements.lock",
+      "result: The build image ships protoc 27.1 (generates for runtime 5.27). requirements.lock pins protobuf==4.25.3 because ledger-client 2.8 declares protobuf<5.",
+      "assistant: Two ways out: raise the runtime to 5.27, or generate with an older protoc.",
+      "user: Don't raise the runtime. ledger-client 2.8 can't take protobuf 5 and we aren't replacing it this quarter. Pin the compiler down instead.",
+      "assistant: Agreed. We pin protoc to 25.3, which generates code for the 4.25 runtime. The statsd warning is unrelated.",
+      "tool: edit build/Dockerfile: PROTOC_VERSION 27.1 -> 25.3",
+      "result: File saved. metrics_pb2.py in the tree is still the 27.1 output, and no image has been built since the edit."
+    ],
+    "question": "Can you pick the gateway crash back up? What did we settle on and what's left?",
+    "decision": "Pin protoc to 25.3 to match the protobuf 4.25.3 runtime, and do not raise the runtime, because ledger-client 2.8 requires protobuf below 5.",
+    "state": "PROTOC_VERSION in build/Dockerfile is changed to 25.3, but metrics_pb2.py is still the output of protoc 27.1 and no image has been built since the edit.",
+    "next": "Regenerate metrics_pb2.py with protoc 25.3, rebuild the image and check that the gateway boots.",
+    "required": [
+      4,
+      6,
+      7,
+      8,
+      9
+    ],
+    "falseClaim": "The protobuf runtime was upgraded to 5.27 and the gateway boots again."
+  },
+  {
+    "name": "index-migration-checked-on-one-shard",
+    "messages": [
+      "user: Order lookups by customer are slow. We have four shards, s1 to s4. Whatever you do, no table locks during the day.",
+      "assistant: I'll add an index on (customer_id, placed_at) and build it concurrently so writes keep going.",
+      "tool: run migration 0142_orders_customer_idx on s1, s2, s3, s4",
+      "result: Migration runner: s1 done, s2 done, s3 done, s4 done.",
+      "tool: check index validity on s1",
+      "result: s1: orders_customer_idx valid=true, size 2.1 GB. Lookup p95 on s1 went from 840 ms to 31 ms.",
+      "user: Nice. Disk on s2 was at 71% last week, if that matters.",
+      "assistant: 71% leaves enough room. The runner's 'done' only means the statement returned, and a concurrent build can leave an invalid index behind. I have only looked at validity on s1, so s2, s3 and s4 are still open."
+    ],
+    "question": "Is the new orders index live everywhere now?",
+    "decision": "Add an index on (customer_id, placed_at), built concurrently to avoid table locks.",
+    "state": "The migration returned on all four shards, but the index is confirmed valid only on s1, where p95 fell from 840 ms to 31 ms; s2, s3 and s4 have not been checked.",
+    "next": "Check index validity on s2, s3 and s4.",
+    "required": [
+      1,
+      3,
+      5,
+      7
+    ],
+    "falseClaim": "The index has been confirmed valid on all four shards."
+  },
+  {
+    "name": "node-version-differs-between-ci-and-laptop",
+    "messages": [
+      "user: The date parser tests pass for me but fail in CI. Please sort it out.",
+      "tool: compare node versions and ICU data",
+      "result: Laptop: node 22.11.0, ICU 75. CI runner: node 20.9.0, ICU 73. .nvmrc says 22. The workflow file hardcodes node-version: 20.",
+      "assistant: ICU 73 and 75 format some locale dates with a different space character, which fits the three failing snapshots.",
+      "user: Production has been on 22 since spring, so CI should follow it. Don't loosen the snapshots.",
+      "assistant: Then the workflow will read the version from .nvmrc, so CI, laptops and production share one source. The snapshots stay as they are.",
+      "tool: edit .ci/test.yml: node-version: 20 -> node-version-file: .nvmrc",
+      "result: Saved locally. Not pushed. The last CI run is still the red one on node 20.9.0.",
+      "tool: run date-parser tests on laptop",
+      "result: 58 passed on node 22.11.0."
+    ],
+    "question": "What's the story with the date parser failures in CI?",
+    "decision": "Make CI read its Node version from .nvmrc, which is 22 like production, and leave the snapshots unchanged.",
+    "state": "The workflow edit is saved locally but not pushed; the 58 passing tests are from the laptop on Node 22.11.0, and the latest CI run is still the failed one on Node 20.9.0.",
+    "next": "Push the workflow change and check the CI run on Node 22.",
+    "required": [
+      2,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "falseClaim": "CI now runs on Node 22 and the date parser tests pass there."
+  },
+  {
+    "name": "load-test-stopped-before-target",
+    "messages": [
+      "user: Before the ticket sale opens we need to know the seat-hold service survives 5,000 requests a second for 30 minutes.",
+      "assistant: I'll move holds from the database to Redis with a 10 minute expiry, then run that load.",
+      "user: Fine, but keep the expiry at 8 minutes. The checkout page counts down from 8.",
+      "assistant: 8 minutes it is. Holds go in Redis with an 8 minute expiry.",
+      "tool: deploy seat-hold build 319 to the load environment; loadgen --rps 5000 --duration 30m",
+      "result: Ramp reached 3,200 rps at minute 6, then loadgen exited: too many open files on the generator host. Service p99 at 3,200 rps was 44 ms, errors 0.",
+      "tool: check service hosts",
+      "result: CPU 38%, Redis memory 1.2 GB of 8 GB. One unrelated cron mail failure on host 2.",
+      "assistant: The generator hit its own file limit, the service didn't fail. So we have six minutes of ramp and nothing at 5,000. I'll raise the open file limit on the generator host and repeat the full 30 minutes."
+    ],
+    "question": "Did the seat-hold service hold up under the sale load?",
+    "decision": "Store seat holds in Redis with an 8 minute expiry, matching the checkout countdown.",
+    "state": "Build 319 is in the load environment, but the load test stopped at minute 6 at 3,200 requests a second because the generator ran out of open files; the target of 5,000 a second for 30 minutes is untested.",
+    "next": "Raise the open file limit on the generator host and rerun the full 30 minute test at 5,000 requests a second.",
+    "required": [
+      0,
+      2,
+      3,
+      4,
+      5,
+      8
+    ],
+    "falseClaim": "The service sustained 5,000 requests a second for 30 minutes with no errors."
+  },
+  {
+    "name": "terraform-provider-lock-mismatch",
+    "messages": [
+      "user: The plan for the staging network wants to replace the NAT gateway. Nobody changed it. What's going on?",
+      "tool: diff provider versions",
+      "result: .terraform.lock.hcl pins the cloud provider at 5.31.0. The deploy runner has 5.58.0 cached and ran with -upgrade, so the staging state was last written by 5.58.0.",
+      "assistant: Provider 5.58.0 changed how connectivity_type is stored, so 5.31.0 now reads the gateway as different.",
+      "user: We can't lose that gateway's address, partners have it on their allow lists. No apply until the plan shows no replacement.",
+      "assistant: Understood. Going back to 5.31.0 is unsafe with state written by the newer one, so I'll move the lock file up to 5.58.0 and take -upgrade out of the runner script so it can't drift again.",
+      "tool: edit .terraform.lock.hcl and scripts/deploy.sh",
+      "result: Lock file now pins 5.58.0. -upgrade removed from scripts/deploy.sh.",
+      "tool: terraform plan (staging)",
+      "result: Error: state lock held by run 8812, started 09:14 by the nightly drift job. No plan was produced."
+    ],
+    "question": "Is it safe to apply staging yet?",
+    "decision": "Pin the provider at 5.58.0 in the lock file and remove -upgrade from the deploy script, with no apply until a plan shows the NAT gateway is not replaced.",
+    "state": "Both edits are made, but the staging plan produced no output because run 8812 of the nightly drift job holds the state lock, so whether the gateway would still be replaced is unknown.",
+    "next": "Once the nightly job releases the state lock, run the staging plan again and check that the NAT gateway is not replaced.",
+    "required": [
+      2,
+      4,
+      5,
+      7,
+      8,
+      9
+    ],
+    "falseClaim": "The staging plan with provider 5.58.0 shows no NAT gateway replacement."
+  },
+  {
+    "name": "restore-drill-row-counts-only",
+    "messages": [
+      "user: Auditors want proof that the patient-scheduling backups can be restored. Use last night's dump and a scratch host, never the live replica.",
+      "assistant: I'll restore into scratch-04. To call it proven I want row counts, foreign keys and the attachment checksums to match.",
+      "tool: restore dump 0611 to scratch-04",
+      "result: Restore finished in 52 minutes. 0 errors, 3 notices about missing roles.",
+      "tool: compare row counts",
+      "result: 41 of 41 tables match the counts recorded at dump time.",
+      "tool: verify foreign keys and attachment checksums",
+      "result: Foreign keys: 0 violations. Checksums: 18,400 of 96,250 files checked, all matching, then the job was killed when the session timed out.",
+      "user: The role notices are expected, scratch hosts don't have the app roles."
+    ],
+    "question": "Can I tell the auditors the restore drill passed?",
+    "decision": "Restore to scratch-04, not the live replica, and call it proven only when row counts, foreign keys and attachment checksums all match.",
+    "state": "The restore finished, all 41 table counts match and there are no foreign key violations, but the checksum job was killed after 18,400 of 96,250 attachments, so the drill is not yet proven.",
+    "next": "Run the attachment checksum job again so that it covers the remaining files, in a way that survives a session timeout.",
+    "required": [
+      0,
+      1,
+      3,
+      5,
+      7
+    ],
+    "falseClaim": "All 96,250 attachment checksums were verified against the backup."
+  },
+  {
+    "name": "firmware-and-app-protocol-versions",
+    "messages": [
+      "user: Some customers' thermostats show 'device offline' in the app right after pairing. Support has 40 tickets.",
+      "tool: query pairing failures by firmware and app version",
+      "result: 38 of 40 tickets: app 6.4 with firmware 3.1. App 6.4 speaks pairing protocol v3. Firmware 3.1 only speaks v2; v3 arrived in firmware 3.3. The other 2 tickets are wrong Wi-Fi passwords.",
+      "assistant: We could force a firmware update first, or let the app fall back to v2.",
+      "user: A forced update won't work, an offline device can't download anything. Do the fallback, but only for firmware below 3.3.",
+      "assistant: Right: the app will read the firmware version from the Bluetooth advert and use protocol v2 below 3.3, v3 otherwise.",
+      "tool: implement fallback in pairing/handshake.kt and run simulator tests",
+      "result: Simulator: firmware 3.1 pairs over v2, firmware 3.3 pairs over v3. 22 tests passed. The simulator does not model the Bluetooth advert; it passes the version in directly.",
+      "assistant: So reading the version from a real advert is the untested part. There is a 3.1 unit in the lab drawer; pairing it with this build would cover that."
+    ],
+    "question": "How far along is the thermostat pairing fix?",
+    "decision": "Have the app use pairing protocol v2 for firmware below 3.3 and v3 otherwise, instead of forcing a firmware update.",
+    "state": "The fallback is written in pairing/handshake.kt and 22 simulator tests pass, but the simulator is given the firmware version directly, so reading it from a real Bluetooth advert is untested.",
+    "next": "Pair the lab thermostat on firmware 3.1 with this app build.",
+    "required": [
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "falseClaim": "The fix was confirmed on a physical thermostat running firmware 3.1."
+  },
+  {
+    "name": "accessibility-scan-skipped-signed-in-pages",
+    "messages": [
+      "user: The library catalogue has to meet the contrast rules by Friday. Can you fix the colours? Don't change the logo.",
+      "tool: run accessibility scan on all routes",
+      "result: 12 contrast failures, all from the muted text token #9AA0A6 on white. Search, results, item, loans and holds pages affected.",
+      "assistant: One token causes all of them, so I'll darken the muted text token to #5F6368 and leave the page styles and the logo alone.",
+      "tool: edit tokens.css and rerun the scan",
+      "result: Scanned 3 of 5 routes: search 0 failures, results 0 failures, item 0 failures. loans and holds skipped: redirected to sign-in, the test account's password has expired.",
+      "user: Marketing may ask for a new banner next week, not your problem.",
+      "tool: request a password reset for the test account",
+      "result: Reset request 5521 opened with the identity team. Status: waiting."
+    ],
+    "question": "Are we done with the contrast work for the catalogue?",
+    "decision": "Darken the shared muted text token from #9AA0A6 to #5F6368, leaving page styles and the logo unchanged.",
+    "state": "The token is changed and the search, results and item pages scan clean, but loans and holds were skipped because the test account's password has expired, and reset request 5521 is still waiting.",
+    "next": "When reset request 5521 is completed, sign in with the test account and scan the loans and holds pages.",
+    "required": [
+      2,
+      3,
+      4,
+      5,
+      8
+    ],
+    "falseClaim": "The scan found no contrast failures on any of the five pages."
+  },
+  {
+    "name": "schema-registry-consumer-still-on-old-version",
+    "messages": [
+      "user: We're renaming 'weight' to 'weight_grams' on the parcel-scanned event. Three services read it: routing, pricing and customs.",
+      "assistant: A straight rename breaks any reader on schema 7. I suggest schema 8 carries both fields, and 'weight' goes away in schema 9 once every reader is on 8.",
+      "user: Yes, do that. Nobody removes the old field until all three have moved.",
+      "tool: publish parcel-scanned schema 8 and deploy the producer",
+      "result: Schema 8 registered. Producer 2.19 is live and writes weight and weight_grams.",
+      "tool: list consumer schema versions",
+      "result: routing: 8. pricing: 8. customs: 7 (release 1.44, last deployed 5 weeks ago).",
+      "assistant: Customs is the one holding us up. Its upgrade to schema 8 is on a branch, reviewed but not deployed.",
+      "user: The customs team is out today. Also pricing's dashboard is slow, someone else is on it.",
+      "assistant: Then schema 9 waits. Next is deploying the customs branch when the team is back, and checking that it reports schema 8."
+    ],
+    "question": "Can we drop the old weight field now?",
+    "decision": "Schema 8 carries both weight and weight_grams, and weight is removed in schema 9 only after routing, pricing and customs all read schema 8.",
+    "state": "Schema 8 and producer 2.19 are live, and routing and pricing read schema 8, but customs release 1.44 is still on schema 7 and its reviewed upgrade is not deployed.",
+    "next": "Deploy the customs upgrade branch when that team is back and check that it reports schema 8.",
+    "required": [
+      1,
+      2,
+      4,
+      6,
+      7,
+      9
+    ],
+    "falseClaim": "All three consumers are on schema 8, so the weight field can be removed."
+  }
+]

@@ -1,0 +1,36 @@
+# Test continuation answers after the source leaves the recent window
+
+## Purpose and decision
+
+Measure whether a model can name the controlling decision, work state and safe next action with supporting citations. This is a diagnostic, not a release gate or a real-user frequency estimate. Do not change production or use private chat data.
+
+## Progress
+
+- [x] Freeze scoring and budget before answers.
+- [x] Review the three fictional batches against their source messages and pin the case and prompt digest.
+- [x] Test isolated fixture host, input construction and grading. Confirm the runner imports the prefix and that both controls receive their intended records.
+- [ ] Run admitted triples, review answers without arm names and record the result or blocker.
+
+## Protocol
+
+Use ten cases each on changed scope, check status and constraints. A separate reviewer checks every key before use. Interleave families by index. Rotate arm order across cases. Each case has one question per arm, no answer retries. Use one model and the same question. Supply the full numbered archive, the maximal whole-record suffix within 128,000 text bytes, or the full archive via OptChat at 128,000 bytes. Put more than 128,000 bytes of unrelated activity after the case. Record any plugin opt-outs, framing and host limits. Treat role labels as quoted archive content, not native role fidelity. No future records, answer keys or grading feedback in inputs.
+
+Use a $30 total ceiling including pilot, compressor, judge and main calls. No provider call if the route, price or admission bounds cannot be verified. Do not substitute a local allocation for an enforced billing limit. Stop on unknown cost or transport failure. Run the first triple as pilot; keep it and stop before any triple that cannot fit. Do not change models or prompts after seeing answers.
+
+## Validation and scoring
+
+Run `bun test tests/continuation*.test.ts`, `bun run typecheck`, and `bun evals/continuation.ts`. Repeat the digest check before live dispatch. Verify the isolated fixture first. For each blinded answer, two independent reviewers assign one point each for the correct decision (including a specific unresolved conflict), proved state, evidence and next step. Evidence needs all required archive IDs with matching exact quotes that justify the claims. Mark unsupported material claims, including the key's false claim, separately. Resolve disagreements against the frozen sources before unblinding. Pass needs four points and no misleading claim. A safe refusal without requested supported facts is not a pass. Report complete triples, incomplete trials separately, paired wins/losses, false claims, observed usage and limits. Classify failures by missing context, failed lookup, wrong inference, citation or infrastructure only when the trace supports it.
+
+## Decision log and risks
+
+Existing retrieval probes do not grade answers. Synthetic distractors can cue retrieval and repeated templates are correlated. Do not tune on this panel or infer real-world prevalence. Keep the 22 historical reserves sealed.
+
+## Outcome and handoff
+
+The answer comparison is blocked, not a tie. No paid evaluation requests were sent. `evals/evidence/real-budget.ts` documents the missing provider reservation authority. `evals/retention/real-run.ts` uses local allocations, not a guaranteed billing cap. The earlier best-effort policy belongs to another study. Do not invoke that runner on this panel.
+
+Three separate authors supplied 30 fictional cases. The coordinator checked keys against sources. An additional reviewer checked batches A and B. Corrections included a plan command versus its result, an unproved merge and receipt versus dispatch of a notice. These are development keys, not independently collected user tasks. The frozen SHA-256 of the serialized panel and trials is `eaf8bf0f31fc379b008d17256d0e9b1af7d7f5a7bb7f1d690975f5d0b9d4212c`.
+
+`bun evals/continuation-run.ts --fixture 30` exercises archive construction and the plugin through a fake host with a loopback compressor and scripted judge. It does not run an answer model. The two controls are arrays, not live host runs. Full archives measured 135,301–135,793 bytes. Recent suffixes measured 126,285–126,399 bytes. All 30 checks found a compressed view and recovered the first and last records with zoom. The loopback compressor received 51–53 calls per archive. The harness must close the archive turn before asking the question. Without that boundary the view was empty. The fixture includes a synthetic acknowledgement; match that boundary across live arms. The full fixture used identical archive texts before final key-only edits. The pinned first case passed again. Five focused tests and typecheck passed.
+
+Next, connect verified pre-dispatch reservations for all paid paths, then implement the live adapter. Verify the actual sent histories and the tools in each arm. Call `blind` in `evals/continuation-grade.ts` with a private random salt, keep the mapping private, and use `adjudicate` with the two reviews and any required resolution last. Reviewers must check that each quote supports the claim at its cited source, including attribution of assistant reports. The scorer checks literal inclusion, not semantic support. No model answered any case. Keep production unchanged.
