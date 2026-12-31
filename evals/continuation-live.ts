@@ -48,16 +48,21 @@ export type LedgerRow={id?:number;kind:string;amount?:number;spent?:number;usage
  */
 export function reconcile(rows:LedgerRow[]){
  const open=new Map<number,number|null>(),receipts=new Map<number,string|null>();
- let spend=0,close:number[]|undefined;
+ let spend=0,cost=0,close:number[]|undefined;
  for(const row of rows){
   if(row.kind==='close'&&Array.isArray(row.missing)){close=row.missing;continue}
   if(typeof row.id!=='number')continue;
-  if(row.usage){receipts.set(row.id,row.generation??null);if(typeof row.spent==='number')spend=row.spent}
-  else open.set(row.id,typeof row.amount==='number'?row.amount:null);
+  if(row.usage){
+   receipts.set(row.id,row.generation??null);
+   if(typeof row.spent==='number')spend=row.spent;
+   // `spent` is the meter's total for the whole process, so a second directory cannot be added to it.
+   const charged=row.usage.cost;
+   if(typeof charged==='number'&&Number.isFinite(charged))cost+=charged;
+  }else open.set(row.id,typeof row.amount==='number'?row.amount:null);
  }
  const unpaired=[...open].filter(([id])=>!receipts.has(id)).map(([id,amount])=>({id,amount}));
  return {
-  reserved:open.size,receipts:receipts.size,spend,unpaired,
+  reserved:open.size,receipts:receipts.size,spend,cost,unpaired,
   unpairedKnown:unpaired.reduce((sum,row)=>sum+(row.amount??0),0),
   unpairedUnknown:unpaired.filter(row=>row.amount===null).length,
   late:(close??[]).filter(id=>receipts.has(id)),
@@ -178,8 +183,10 @@ interface RunOptions{
  dir:string;
  /** Hard ceiling for everything this run dispatches. */
  cap:number;
- /** The production-gate experiment: both arms, the production assembly, one shared ceiling. */
- gate?:boolean;
+  /** The production-gate experiment: both arms, the production assembly, one shared ceiling. */
+  gate?:boolean;
+  /** The gate run's reviews and comparison only, for a pass that stopped before its review phase. */
+  reviewOnly?:boolean;
 }
 async function run(options:RunOptions){
  const {cap,gate=false}=options;
@@ -193,6 +200,11 @@ async function run(options:RunOptions){
  }
  // The gate experiment dispatches into two directories, so `dir` follows the pass in progress.
  let dir=options.dir,trial='',seq=0;
+ /**
+  * The trial in progress owns the requests it starts, so its shutdown waits for them. A judgment the host
+  * abandons on its own timeout is one of those: it must settle before the trial is accounted for.
+  */
+ let track:<T>(request:Promise<T>)=>Promise<T>=(request)=>request;
  async function send(messages:unknown[],kind:string,max:number,allow=false):Promise<{content?:string;tool_calls?:{id:string;function:{name:string;arguments:string}}[];usage?:{prompt_tokens?:number;completion_tokens?:number;cost?:number};latencyMs?:number}>{
   if(!options.live)return {content:kind==='compress'?'Archive entry.':'fixture'};
   const body=JSON.stringify({model,messages,temperature:0,max_tokens:max,provider:{max_price:{prompt:0.4,completion:1.6}},...(allow?{tools}:{}),...(kind==='review'?{response_format:{type:'json_object'}}:{})});
@@ -206,11 +218,16 @@ async function run(options:RunOptions){
    log(dir,'ledger',{id,trial,kind,usage:data.usage,model:data.model,spent:meter.spent,at:Date.now(),generation:typeof data.id==='string'?data.id:null,requestId:res.headers.get('x-request-id')});
    if(data.model!==model||!['stop','tool_calls'].includes(data.choices?.[0]?.finish_reason)) throw Error('invalid completion');
    return {...data.choices[0].message,usage:data.usage??{},latencyMs:Date.now()-started};
-  }catch(e){meter.stopped=true;throw Error(e instanceof Error&&/^HTTP \d+$/.test(e.message)?e.message:'dispatch or accounting failure')}
+  }catch(e){
+   meter.stopped=true;
+   const cause=e instanceof Error?e.message:'failed';
+   // A bare status is already precise; anything else keeps its cause, so a stopped run can be diagnosed.
+   throw Error(/^HTTP \d+$/.test(cause)?cause:`dispatch or accounting failure: ${cause}`);
+  }
  }
  /** The paid judge journals every judgment, and an unusable reply stops the arm instead of being retried. */
  const paid=paidJudge(async(prompt,max)=>{
-  const reply=await send([{role:'user',content:prompt}],'judge',max);
+  const reply=await track(send([{role:'user',content:prompt}],'judge',max));
   const usage=reply.usage??{},cost=usage.cost;
   if(typeof cost!=='number'||!Number.isFinite(cost)) throw Error('unknown judge cost');
   const input=usage.prompt_tokens??0,output=usage.completion_tokens??0,latencyMs=reply.latencyMs??0;
@@ -233,6 +250,7 @@ async function run(options:RunOptions){
    if(meter.spent>cap*0.9)break;
    trial=t.id+'-'+t.arm;
    const drain=new Drain(),h=new Harness(),ack='Archive received.';
+   track=drain.track.bind(drain);
    try{
     let archive=t.records.join('\n');let lookup:((name:string,args:unknown)=>Promise<string>)|undefined;
     if(t.arm==='optchat'){
@@ -257,10 +275,19 @@ async function run(options:RunOptions){
      if(!lookup||turn===4)throw Error('unexpected tool');messages.push(m);
      for(const c of m.tool_calls){const text=await toolReply(lookup,c);messages.push({role:'tool',tool_call_id:c.id,content:text.slice(0,16384)});if(options.live)log(passDir,'tools',{trial,name:c.function.name,bytes:text.length,error:text.startsWith('tool error:')})}
     }
-   }finally{try{await h.close()}finally{await drain.wait()}}
+   }finally{
+   // The host can still ask for a judgment while it closes, so tracking ends only once the drain is settled.
+   try{await h.close()}finally{await drain.wait()}
+   track=request=>request;
+  }
    console.log(trial,meter.spent);if(meter.stopped||meter.pending>1e-7)throw Error('stop');
   }
   if(!options.live)return {rows:[],graded:0};
+  return reviewPass(passDir,rows);
+ }
+ /** Reviews a pass's saved answers, reusing the votes already paid for. */
+ async function reviewPass(passDir:string,rows:Answer[]){
+  dir=passDir;
   const {review}=await import('./continuation-review.ts');
   const saltFile=`${passDir}/salt`;
   const salt=(await Bun.file(saltFile).text().catch(()=>''))||crypto.randomUUID();
@@ -275,13 +302,18 @@ async function run(options:RunOptions){
   for(const passDir of [gateDirs.scripted,gateDirs.paid]){
    const text=await Bun.file(`${passDir}/ledger.jsonl`).text().catch(()=>'');
    const earlier=reconcile(text.trim()?text.trim().split('\n').map(line=>JSON.parse(line) as LedgerRow):[]);
-   meter.spent+=earlier.spend+earlier.unpairedKnown;
+   meter.spent+=earlier.cost+earlier.unpairedKnown;
   }
-  if(meter.spent>cap*0.9)throw Error('ceiling reached');
   const stories=await gateStoryIds();
   if(!stories.size)throw Error('the gate run pairs against the primary run');
-  await pass(gateDirs.scripted,stories,undefined,true);
-  await pass(gateDirs.paid,stories,paid,true);
+  if(options.reviewOnly){
+   // Finish the reviews already-paid answers are waiting on, without dispatching another story.
+   for(const passDir of [gateDirs.scripted,gateDirs.paid])await reviewPass(passDir,await readAnswers(passDir));
+  }else{
+   if(meter.spent>cap*0.9)throw Error('ceiling reached');
+   await pass(gateDirs.scripted,stories,undefined,true);
+   await pass(gateDirs.paid,stories,paid,true);
+  }
   const compared=gateCompare((await gradedRun(gateDirs.scripted)).rows,(await gradedRun(gateDirs.paid)).rows);
   log(gateDirs.paid,'compare',compared);
   console.log(JSON.stringify({compare:compared,judge:{calls:paid.calls,latencyMs:paid.latencyMs,cost:paid.cost},spent:meter.spent},null,1));
@@ -290,7 +322,7 @@ async function run(options:RunOptions){
  if(options.live){
   const text=await Bun.file(`${dir}/ledger.jsonl`).text().catch(()=>'');
   const earlier=reconcile(text.trim()?text.trim().split('\n').map(line=>JSON.parse(line) as LedgerRow):[]);
-  meter.spent=earlier.spend+earlier.unpairedKnown;
+  meter.spent=earlier.cost+earlier.unpairedKnown;
   if(meter.spent>cap*0.9)throw Error('ceiling reached');
  }
  await pass(dir,undefined,undefined,options.live);
@@ -322,5 +354,6 @@ if(import.meta.main){
  }else if(mode==='--fixture') await run({live:false,dir:scriptedDir,cap:30});
  else if(mode==='--live-best-effort-30') await run({live:true,dir:scriptedDir,cap:30});
  else if(mode==='--live-gate-5') await run({live:true,dir:gateDirs.paid,cap:5,gate:true});
+ else if(mode==='--gate-review') await run({live:true,dir:gateDirs.paid,cap:5,gate:true,reviewOnly:true});
  else throw Error('explicit mode required');
 }
