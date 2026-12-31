@@ -2385,7 +2385,7 @@ async function settleTimeout(ctx: CaseContext): Promise<Evidence> {
     assert.equal(refusal.type, "error");
     const refusalRows = metricRecords(metrics).filter((row) => row.type === "request-refusal");
     assert.equal(refusalRows.length, 1);
-    const { at, ...diagnostic } = refusalRows[0]!;
+    const { at, settle, ...diagnostic } = refusalRows[0]!;
     assert.equal(typeof at, "string");
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
     assert.deepEqual(diagnostic, {
@@ -2393,6 +2393,11 @@ async function settleTimeout(ctx: CaseContext): Promise<Evidence> {
       readiness: { state: "catching-up", missingLeaves: 1, queuedMerges: 0, capacity: 1 },
       openTurn: false, hasRecoveryPointer: false, priorInTurnCut: false,
     });
+    const counters = settle as { rescueCalls: number; rescuedLeaves: number; backoffMs: number } | undefined;
+    assert(counters, "a settlement refusal carries its stand-in counters");
+    assert.equal(counters.rescueCalls, 0);
+    assert.equal(counters.rescuedLeaves, 0);
+    assert.equal(typeof counters.backoffMs, "number");
     assert.equal(fixture.chat().length, 0, "zero chat requests");
     const rows = await durableRows(ctx, 2, "unanswered prompt durable");
     assert.deepEqual(pairs(rows), [["user", SEED_HANG], ["user", TIMEOUT_USER]], "the prompt is stored once, with nothing after it");
