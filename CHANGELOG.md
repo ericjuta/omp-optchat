@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.8 — 2026-12-31
+
+- **A gate's cost is now measured in prompt bytes, not only judge fees.** `metrics.jsonl` gets a `gate-bytes` row for every assembled request: the view's own bytes, how many standing rules were carried and the size of their `<rules>` block, and the `<prefetch>` block's size, `0` when that gate did not contribute. Sizes only, never text. Until now the recorded gate cost was the judge fee alone, which on this host's telemetry is 3.3% of compression spend; the bytes a gate adds to every request went unmeasured, and that is the larger half.
+
 ## 0.19.7 — 2026-12-31
 
 - **Tested against OMP 19.9.1.** The lockfile and the test dependencies now pin OMP 19.9.1, and the tests pass against it. The shipped plugin code is unchanged from 0.19.6, so an existing install gains the newer host rather than new OptChat behaviour.
