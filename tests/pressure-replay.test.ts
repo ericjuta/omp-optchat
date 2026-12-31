@@ -72,7 +72,7 @@ describe("earlier host compaction: synthetic replay, no production trigger", () 
 
 			// e8 is the assistant calling the fourth tool, never an orphan result.
 			const answer = await compact(host, { dropped: [], prefix, firstKeptEntryId: "e8", tokensBefore }, branchOf(all));
-			const summary = hostCompactionSummaryInTurn(0);
+			const summary = hostCompactionSummaryInTurn(0, { first: 1, last: 6 });
 			expect(answer).toEqual({ compaction: { summary, firstKeptEntryId: "e8", tokensBefore } });
 			// Before applying the answer, prove every dropped record can be read, not just the pointer target.
 			expect(await host.callTool("zoom", { id: 0, n: 1 })).toContain("task");
@@ -83,7 +83,7 @@ describe("earlier host compaction: synthetic replay, no production trigger", () 
 			const recovery = marker(summary);
 			const after = messagesOf(await host.context([recovery, ...kept]));
 			expect(after).toEqual([before[0], recovery, ...kept]);
-			expectTurnText(after, 305 + size); // Current UTF-8 recovery marker for id 0.
+			expectTurnText(after, 394 + size); // Current UTF-8 recovery marker for id 0 and cut steps 1 to 6.
 			expect(host.aborts).toBe(0);
 		});
 	}
@@ -98,7 +98,7 @@ describe("earlier host compaction: synthetic replay, no production trigger", () 
 		const all = [...prefix, ...pair(2, 400)];
 		const before = await host.context(all);
 		const answer = await compact(host, { dropped: [], prefix, firstKeptEntryId: "e4", tokensBefore }, branchOf(all));
-		expect(answer).toEqual({ compaction: { summary: hostCompactionSummaryInTurn(0), firstKeptEntryId: "e4", tokensBefore } });
+		expect(answer).toEqual({ compaction: { summary: hostCompactionSummaryInTurn(0, { first: 1, last: 1 }), firstKeptEntryId: "e4", tokensBefore } });
 		expect((await host.command("status"))[0]!.message).toContain("messages: 2; tree nodes:");
 		// Withhold the cut, not the result. The original request still works. Deliver the missing append.
 		expect(await host.context(all)).toEqual(before);

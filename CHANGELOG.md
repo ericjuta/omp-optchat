@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The model is told which steps of a long turn are already done.** When a compaction cuts the open turn, the summary now also names the first and last message of the cut steps, says that they are done, and tells how to open them. After several compactions in one turn, the range covers every cut step. Before this, the summary named only the message the turn began at.
+
+- **The summary is no longer dropped when the host shows the request again.** After an experimental rollover, OMP shows the latest request again without the steps that followed it. If the turn began at that request, OptChat sent the request but not the summary, so it looked unanswered and finished work could be repeated. The summary now follows the request. This is tested with a rebuilt host message list. How much repeated work it prevents is not measured.
+
+- Messages still being saved when a session is switched or forked no longer count toward the new session's first turn.
+
 ## 0.19.5 — 2026-12-30
 
 - **Failed store writes and closes now leave a record.** `metrics.jsonl` gets a `store-write` row when a log, summary or view write fails, and a `store-close` row when a store closes or is archived. The first holds the kind of write and a short error label. The second holds how many writes were unfinished, how long the close waited, and how many log files failed to close. Neither contains message text, summaries or file paths. Before this, a failure was only shown as a notice, so an unattended session left no trace of it.

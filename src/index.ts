@@ -71,7 +71,7 @@ import { parseCoordination, type ImageAttachment, type ImageMimeType, type Messa
 import {
 	CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, RESCUE_CALLS, type CompactionRequest, type StandIn, type Summarize,
 } from "./memory.js";
-import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, VIEW_DOC } from "./prompts.js";
+import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, inTurnMarkerHead, type MessageSpan, VIEW_DOC } from "./prompts.js";
 import { pruneStores, storeBytesLabel } from "./prune.js";
 import { nextArchivePath, Store, StoreLeaseConflictError, type Kind, type Message } from "./store.js";
 import { boundedGateError, hostJudge, judgeWithin, sessionFallbackOf, utf8Length, type JudgeFactory, type NamedJudge } from "./system1/judge.js";
@@ -625,7 +625,9 @@ interface Turn {
 	firstId?: number;
 	/** Last host message before the turn, when the turn began with no new message. */
 	after?: Mark;
-	/** Set once the host list starts the turn at an in-turn compaction summary: `first`/`after` are gone from it. */
+	/** Memory ids of each reply and tool result logged since the turn opened, by message key: a cut inside the turn names them. */
+	steps?: Map<string, MessageSpan>;
+	/** Set once the host list holds an in-turn compaction summary of this turn. */
 	cut?: boolean;
 	/** Set once a request was refused because the host list no longer holds the turn: the run's end closes it. */
 	lost?: boolean;
@@ -1857,8 +1859,8 @@ class OptChat {
 			// Messages logged since the turn opened (message_end, tool_result) are durable and their
 			// bookkeeping (the turn's first stored ID, call links) is applied before the host continues.
 			await this.logChain;
-			const start = this.turnStart(messages, turn);
-			if (start < 0) {
+			const tail = this.turnTail(messages, turn);
+			if (!tail) {
 				// Live steering converts only the queued steering batch, for a request that already carries the view.
 				if (messages.length > 0 && messages.every((message) => message.role === "user" || message.role === "custom")) {
 					return undefined;
@@ -1889,7 +1891,6 @@ class OptChat {
 			const extra: UserMessage[] = rules.length > 0
 				? [{ role: "user", content: [{ type: "text", text: renderRules(rules) }], timestamp: turn.timestamp }]
 				: [];
-			const tail = messages.slice(start);
 			// openTurn awaits prefetch. A session switch meanwhile reset the sample: a stale turn must not restore it.
 			const warning = this.turn === turn ? this.pressure.observe(ctx, turn.viewBytes, tail) : undefined;
 			if (warning) this.notify(warning, "warning");
@@ -1965,22 +1966,49 @@ class OptChat {
 		throw new Refusal("memory-closed", "OptChat refused the request: memory is closed.");
 	}
 
-	/** Index of the turn's first message in this host list; -1 when the list does not hold the turn. */
-	private turnStart(messages: AgentMessage[], turn: Turn): number {
+	/** The open turn's messages in this host list; undefined when the list does not hold the turn. */
+	private turnTail(messages: AgentMessage[], turn: Turn): AgentMessage[] | undefined {
 		const anchor = turn.first ?? turn.after;
-		if (!anchor) return 0;
+		if (!anchor) return messages;
 		const at = this.find(messages, anchor);
-		if (at >= 0) return turn.first ? at : at + 1;
-		// A compaction cut inside the turn dropped its anchor: the turn goes on from that summary, which points at the log.
+		// A compaction cut inside the turn leaves a summary that points at the log.
+		const marker = this.inTurnMarker(messages, turn, at < 0 ? messages.length : at);
+		if (marker >= 0) turn.cut = true;
+		// The cut dropped the anchor: the turn goes on from that summary.
+		if (at < 0) return marker < 0 ? undefined : messages.slice(marker);
+		if (marker < 0) return messages.slice(turn.first ? at : at + 1);
+		// A rollover shows the latest request again behind the summary, without the cut steps after it. The summary takes
+		// their place, so that the request does not look unanswered.
+		const rest = messages.slice(at + 1);
+		return turn.first ? [messages[at]!, messages[marker]!, ...rest] : [messages[marker]!, ...rest];
+	}
+
+	/** Index of the newest in-turn compaction summary of `turn` before `end`; -1 without one. */
+	private inTurnMarker(messages: AgentMessage[], turn: Turn, end: number): number {
 		if (turn.firstId === undefined) return -1;
-		const summary = hostCompactionSummaryInTurn(turn.firstId);
-		for (let index = messages.length - 1; index >= 0; index--) {
+		const head = inTurnMarkerHead(turn.firstId);
+		for (let index = end - 1; index >= 0; index--) {
 			const message = messages[index]!;
-			if (message.role !== "compactionSummary" || message.summary !== summary) continue;
-			turn.cut = true;
-			return index;
+			if (message.role === "compactionSummary" && message.summary.startsWith(head)) return index;
 		}
 		return -1;
+	}
+
+	/**
+	 * Memory ids from the first to the last step of `turn` among `messages`: the replies and tool results its log holds.
+	 * A stopped reply did nothing, and a message that is not durable has no id yet.
+	 */
+	private stepsAmong(messages: Iterable<AgentMessage | undefined>, turn: Turn): MessageSpan | undefined {
+		let first = Number.POSITIVE_INFINITY;
+		let last = -1;
+		for (const message of messages) {
+			if (message?.role !== "assistant" && message?.role !== "toolResult") continue;
+			const span = isStoppedReply(message) ? undefined : turn.steps?.get(keyOf(message));
+			if (!span) continue;
+			first = Math.min(first, span.first);
+			last = Math.max(last, span.last);
+		}
+		return last < 0 ? undefined : { first, last };
 	}
 
 	/** Hash only messages with the target's timestamp: host lists hold the whole session history. */
@@ -2075,6 +2103,8 @@ class OptChat {
 		// Durable before the host continues: the turn's logged messages and its first stored ID
 		// must exist for a host compaction that runs before the provider request.
 		await this.logChain;
+		// What is logged from here on is the turn's own work, not the batch that opened it.
+		turn.steps = new Map();
 		// Freeze additions and prefetch with the view; context drops any rules retired during this await.
 		turn.extra = await this.extraFor(tail, memory, ctx, deadline, timestamp);
 		return turn;
@@ -2112,7 +2142,9 @@ class OptChat {
 		this.enqueue(async (memory) => {
 			const date = Number.isFinite(at) ? new Date(at) : undefined;
 			let typed: { source: number; text: string } | undefined;
-			const turn = this.turn;
+			// An entry still queued at a session switch belongs to no turn of the new session, which may be open by now.
+			const turn = this.capturedCalls === calls ? this.turn : undefined;
+			const steps = message.role === "assistant" || message.role === "toolResult" ? turn?.steps : undefined;
 			const opens = turn?.first?.key === key;
 			if (opens) turn.begun = true;
 			const pending = message.role === "toolResult" ? calls.get(message.toolCallId) : undefined;
@@ -2130,6 +2162,7 @@ class OptChat {
 				}
 				// The turn's first stored entry: `first` itself, or the next message when `first` (or a turn with none) stores nothing.
 				if (turn && turn.firstId === undefined && (turn.begun || !turn.first)) turn.firstId = stored.i;
+				steps?.set(key, { first: steps.get(key)?.first ?? stored.i, last: stored.i });
 				// Only a user's own text can state a rule. Skill prompts, reports and agent-authored messages never reach here as role user.
 				if (message.role === "user" && entry.kind === "user") typed = { source: stored.i, text: entry.text };
 			}
@@ -2183,10 +2216,10 @@ class OptChat {
 		try {
 			const turn = this.turn;
 			if (turn) {
-				const start = this.turnStart(messages, turn);
+				const tail = this.turnTail(messages, turn);
 				// A late notice from an earlier run: this turn is not in its messages.
-				if (start < 0 && !turn.lost) return;
-				if (start >= 0) for (let index = start; index < messages.length; index++) this.logMessage(messages[index]!);
+				if (!tail && !turn.lost) return;
+				for (const message of tail ?? []) this.logMessage(message);
 			}
 			this.releaseMainWaits();
 			// Retries and queued continuations stay in the turn, but not in a lost one: each of them would be refused.
@@ -2206,7 +2239,8 @@ class OptChat {
 	 * marker summary, no model call: the host drops the raw messages, which the memory log already holds. The open turn
 	 * is cut only when it is most of what the host would drop: a cut that would drop its first message moves to that
 	 * message while the older history is at least as large as the turn's dropped part. Otherwise, or when the cut
-	 * cannot move there, the host's cut stands and the summary names the turn's first message, which the log holds.
+	 * cannot move there, the host's cut stands and the summary names the turn's first message and its cut steps, which the
+	 * log holds.
 	 */
 	async beforeCompact(event: SessionBeforeCompactEvent): Promise<SessionBeforeCompactResult | undefined> {
 		if (this.passive) return undefined;
@@ -2257,14 +2291,18 @@ class OptChat {
 		});
 		const dropped = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
 		at = anchor ? this.find(dropped, anchor) : -1;
-		// The host's cut inside the open turn, with a pointer to the turn's first message in the log.
+		const kept = event.branchEntries.findIndex((entry) => entry.id === preparation.firstKeptEntryId);
+		// The turn's cut steps, those of its earlier cuts included: the branch still holds them, `dropped` does not.
+		const cutSteps = (): MessageSpan | undefined =>
+			turn && this.stepsAmong(kept < 0 ? dropped : event.branchEntries.slice(0, kept).map(branchEntryMessage), turn);
+		// The host's cut inside the open turn, with a pointer to the turn's first message and cut steps in the log.
 		const inTurn = (decision: HostCutDecision): CompactionAnswer | undefined =>
 			firstId === undefined
 				? undefined
 				: {
 						result: {
 							compaction: {
-								summary: hostCompactionSummaryInTurn(firstId),
+								summary: hostCompactionSummaryInTurn(firstId, cutSteps()),
 								firstKeptEntryId: preparation.firstKeptEntryId,
 								tokensBefore: preparation.tokensBefore,
 							},
@@ -2280,7 +2318,6 @@ class OptChat {
 			// The host hands over only what follows its last compaction. An anchor that is neither there nor in what it
 			// keeps can go away: a rollover shows the latest user request again after the cut, until a newer one takes its
 			// place. While the host still lists such an anchor, the turn goes on from it and not from the summary.
-			const kept = event.branchEntries.findIndex((entry) => entry.id === preparation.firstKeptEntryId);
 			const stays = !anchor || kept < 0 || event.branchEntries.slice(kept).some((entry) => {
 				const message = branchEntryMessage(entry);
 				return message !== undefined && !isStoppedReply(message) && stamp(message) === anchor.stamp && keyOf(message) === anchor.key;

@@ -63,9 +63,25 @@ export const RULER =
 export const HOST_COMPACTION_SUMMARY =
   "OptChat keeps this session's earlier messages in its memory log, and the model reads them through the OptChat view, so the host context keeps only recent messages.";
 
+/** Memory ids of the first and last entry of a stretch of messages. */
+export interface MessageSpan {
+  readonly first: number;
+  readonly last: number;
+}
+
+// How every in-turn marker of the turn that began at `id` starts: the range of cut steps after it grows with each cut.
+export const inTurnMarkerHead = (id: number): string =>
+  `${HOST_COMPACTION_SUMMARY} The current turn was also cut: it began at message ${id}, and its `;
+
 // The marker when the host's cut falls inside the open turn: the turn's first message and earlier steps are in the log.
-export const hostCompactionSummaryInTurn = (id: number): string =>
-  `${HOST_COMPACTION_SUMMARY} The current turn was also cut: it began at message ${id}, and its earlier steps are in the log. Read message ${id} with zoom(${id}, 1) before continuing.`;
+// `steps` spans the cut replies and tool results the log holds; without any, only the turn's start is named.
+export const hostCompactionSummaryInTurn = (id: number, steps?: MessageSpan): string => {
+  const read = `Read message ${id} with zoom(${id}, 1) before continuing`;
+  if (!steps) return `${inTurnMarkerHead(id)}earlier steps are in the log. ${read}.`;
+  const { first, last } = steps;
+  const done = first === last ? `step in message ${last} is` : `steps in messages ${first} to ${last} are`;
+  return `${inTurnMarkerHead(id)}${done} already done: do not repeat them. ${read}. zoom(id, 1) opens any cut step; the last is zoom(${last}, 1).`;
+};
 
 // Append this complete, stable guide to the host prompt for both turns and
 // compactions. Keep request-specific state, limits and tasks outside it.
