@@ -3,7 +3,7 @@
  * answers by the questions it is asked, a loopback compressor, and an encoder that captures the provider
  * payload the way the host does. Nothing here touches a provider or a network beyond 127.0.0.1.
  */
-import { completeSimple, type Answer, type Model } from "@oh-my-pi/pi-ai";
+import { completeSimple, type Answer, type Judge, type Model } from "@oh-my-pi/pi-ai";
 import { getBundledModels } from "@oh-my-pi/pi-catalog";
 import { DateCwdReminderInjector } from "@oh-my-pi/pi-coding-agent/session/date-cwd-reminder";
 import { createOptChat, SYSTEM_BLOCK } from "../../src/index.ts";
@@ -53,11 +53,11 @@ export function routedJudge(routes: Routes = {}): FakeJudge {
   });
 }
 
-export interface OpenOptions {
+export interface OpenOptions<J extends Judge = FakeJudge> {
   flags?: Record<string, string | boolean>;
   routes?: Routes;
-  /** A custom judge; default is `routedJudge(routes)`. */
-  judge?: FakeJudge;
+  /** A custom judge; default is `routedJudge(routes)`, which is the default type parameter. */
+  judge?: J;
   /** Use this compressor server; the default starts one for this harness. */
   compressor?: CompressorServer;
   /** Reply for the default compressor beyond its scripted requests; default `SUMMARY`. */
@@ -69,8 +69,11 @@ export class Harness {
   readonly hosts: FakeHost[] = [];
   readonly servers: CompressorServer[] = [];
 
-  async open(options: OpenOptions = {}): Promise<{ host: FakeHost; judge: FakeJudge; compressor: CompressorServer }> {
-    const judge = options.judge ?? routedJudge(options.routes);
+  async open<J extends Judge = FakeJudge>(
+    options: OpenOptions<J> = {},
+  ): Promise<{ host: FakeHost; judge: J; compressor: CompressorServer }> {
+    // The default judge is a `FakeJudge`, which is also the default type parameter.
+    const judge = (options.judge ?? routedJudge(options.routes)) as J;
     const compressor = options.compressor ?? (await startCompressorServer([], options.compressorFallback));
     if (!options.compressor) this.servers.push(compressor);
     const host = await openFakeHost(createOptChat({ judge: () => judge }), {

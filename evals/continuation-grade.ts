@@ -68,12 +68,12 @@ export function paired(rows:(Answer & {pass:boolean;misleading:boolean})[]){
 }
 
 export type Judgment = {code:string;reviewer:string;review:Review};
-/** Human reviewers supply relevance and semantics. A third resolves disagreements. */
-export function adjudicate(rows:Answer[],salt:string,judgments:Judgment[]){
+/** One adjudicated result per answer: the agreed review, or the third when the first two disagree. */
+export function graded(rows:Answer[],salt:string,judgments:Judgment[]){
  const packets=blind(rows,salt);
  const known=new Set(packets.map(p=>p.code));
  if(judgments.some(j=>!known.has(j.code)||!j.reviewer.trim())) throw Error('unknown packet or reviewer');
- return paired(rows.map(row=>{
+ return rows.map(row=>{
   const code=digest([salt,row.id,row.arm,row.answer]);
   const votes=judgments.filter(j=>j.code===code);
   if(votes.length<2||votes.length>3||new Set(votes.map(v=>v.reviewer)).size!==votes.length) throw Error('independent reviews required');
@@ -84,5 +84,9 @@ export function adjudicate(rows:Answer[],salt:string,judgments:Judgment[]){
   const conflict=digest(results[0])!==digest(results[1]);
   if(conflict!==(votes.length===3)) throw Error('need a third review only for disagreements');
   return {...row,...results[conflict?2:0]};
- }));
+ });
+}
+/** Human reviewers supply relevance and semantics. A third resolves disagreements. */
+export function adjudicate(rows:Answer[],salt:string,judgments:Judgment[]){
+ return paired(graded(rows,salt,judgments));
 }

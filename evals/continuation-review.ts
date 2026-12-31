@@ -1,4 +1,4 @@
-import {adjudicate,blind,grade,type Answer,type Judgment,type Review} from './continuation-grade.ts';
+import {adjudicate,blind,grade,graded,type Answer,type Judgment,type Review} from './continuation-grade.ts';
 import {digest} from './continuation.ts';
 export interface ReviewState {salt?:string;votes?:Judgment[];record?:(vote:Judgment)=>void}
 /** Parses a reviewer's reply, tolerating a code fence and rejecting a shape the scorer cannot use. */
@@ -37,5 +37,6 @@ export async function review(rows:Answer[],ask:(prompt:string)=>Promise<string>,
   }
   grades.push({id:row.id,arm:row.arm,scores});
  }
- return {paired:adjudicate(rows,salt,votes),grades,disagreements:votes.length-2*rows.length};
+ // `rows` carries the adjudicated result per answer, so a one-arm run can still be paired against another run.
+ return {paired:adjudicate(rows,salt,votes),rows:graded(rows,salt,votes),grades,disagreements:votes.length-2*rows.length};
 }
