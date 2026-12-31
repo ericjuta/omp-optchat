@@ -107,6 +107,16 @@ describe("prefetch through OptChat", () => {
     expect(row!.ruleBytes).toBeGreaterThan(0);
     expect(row!.prefetchBytes).toBeGreaterThan(0);
     expect(row!.prefetchBytes).toBe(size(texts.find((text) => text.includes("<prefetch>"))));
+
+    // A host may assemble one request more than once; the same turn with the same sizes is still one row, so a
+    // reader summing rows counts a turn once.
+    const assembled = (): number => readFileSync(join(host.directory, "metrics.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { type?: string }).filter((each) => each.type === "gate-bytes").length;
+    const before = assembled();
+    const prompt = host.user("book the table for two");
+    await host.context([...transcript, prompt]);
+    await host.context([...transcript, prompt]);
+    expect(assembled()).toBe(before);
   });
 
   test("with no merged view line the judge is never asked for prefetch and no block is sent", async () => {

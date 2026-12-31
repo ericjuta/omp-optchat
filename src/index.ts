@@ -791,6 +791,8 @@ class OptChat {
 	private readonly cache = new OptChatCacheCoordinator();
 	/** Local payload mutations only: these observations do not attest provider cache acceptance or hits. */
 	private lastMainCacheMode: OptChatCacheMode | undefined;
+	/** The last recorded gate-bytes shape, so a host that assembles one request twice leaves one row. */
+	private lastGateRow: { turn: number; shape: string } | undefined;
 	private lastCompressorCacheMode: OptChatCacheMode | undefined;
 	private cacheFence = new AbortController();
 	/** Cancels main requests still waiting on compressor writers once their run moves on. */
@@ -1289,14 +1291,17 @@ class OptChat {
 	 * Records what the gates added to this request, in bytes. Sizes only: the price of a gate is the prompt bytes it
 	 * adds to every request, which no other row measures.
 	 */
-	private recordGateBytes(view: UserMessage, rules: number, block: readonly UserMessage[], prefetch: readonly UserMessage[]): void {
+	private recordGateBytes(turn: Turn, view: UserMessage, rules: number, block: readonly UserMessage[], prefetch: readonly UserMessage[]): void {
 		const bytes = (list: readonly UserMessage[]): number => list.reduce((sum, message) => sum + (typeof message.content === "string"
 			? utf8Length(message.content)
 			: message.content.reduce((inner, part) => inner + (part.type === "text" ? utf8Length(part.text) : 0), 0)), 0);
-		this.record({
-			type: "gate-bytes", at: new Date().toISOString(),
-			viewBytes: bytes([view]), rules, ruleBytes: bytes(block), prefetchBytes: bytes(prefetch),
-		});
+		const row = { viewBytes: bytes([view]), rules, ruleBytes: bytes(block), prefetchBytes: bytes(prefetch) };
+		// A host may assemble one request more than once: the same turn with the same sizes is one row, so summing
+		// rows counts a turn once. A second assembly that differs, after a withdrawal for instance, is its own row.
+		const shape = `${row.viewBytes}:${row.rules}:${row.ruleBytes}:${row.prefetchBytes}`;
+		if (this.lastGateRow?.turn === turn.timestamp && this.lastGateRow.shape === shape) return;
+		this.lastGateRow = { turn: turn.timestamp, shape };
+		this.record({ type: "gate-bytes", at: new Date().toISOString(), ...row });
 	}
 
 	/** Appends one row to the store's metric sink. Best effort: a failed write is a warning and never stops the chat. */
@@ -1913,7 +1918,7 @@ class OptChat {
 			// openTurn awaits prefetch. A session switch meanwhile reset the sample: a stale turn must not restore it.
 			const warning = this.turn === turn ? this.pressure.observe(ctx, turn.viewBytes, tail) : undefined;
 			if (warning) this.notify(warning, "warning");
-			this.recordGateBytes(view, rules.length, extra, turn.extra);
+			this.recordGateBytes(turn, view, rules.length, extra, turn.extra);
 			return { messages: [view, ...extra, ...turn.extra, ...tail] };
 		} catch (error) {
 			const reason = error instanceof Refusal ? error.message : `OptChat refused the request: ${errorText(error)}`;

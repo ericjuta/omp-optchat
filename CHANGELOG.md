@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.9 — 2026-12-31
+
+- **One turn leaves one `gate-bytes` row.** A host may assemble the same request more than once; the row now records a turn's sizes once, so summing rows counts a turn once. A second assembly that differs, after a rule is withdrawn for instance, still gets its own row.
+
 ## 0.19.8 — 2026-12-31
 
 - **A gate's cost is now measured in prompt bytes, not only judge fees.** `metrics.jsonl` gets a `gate-bytes` row for every assembled request: the view's own bytes, how many standing rules were carried and the size of their `<rules>` block, and the `<prefetch>` block's size, `0` when that gate did not contribute. Sizes only, never text. Until now the recorded gate cost was the judge fee alone, which on this host's telemetry is 3.3% of compression spend; the bytes a gate adds to every request went unmeasured, and that is the larger half.
