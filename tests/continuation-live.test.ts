@@ -2,7 +2,7 @@ import {test,expect} from 'bun:test';
 import {Meter,compressorFallback,coverage,reconcile,toolReply,type LedgerRow} from '../evals/continuation-live.ts';
 import {archive,panel} from '../evals/continuation.ts';
 import type {Answer} from '../evals/continuation-grade.ts';
-import {review} from '../evals/continuation-review.ts';
+import {parseReview,review} from '../evals/continuation-review.ts';
 import type {Judgment} from '../evals/continuation-grade.ts';
 test('pending calls count and unknown spend stops dispatch',()=>{
  const m=new Meter();const settle=m.reserve(100,100);expect(()=>settle(null)).toThrow();expect(()=>m.reserve(10,10)).toThrow();
@@ -69,6 +69,16 @@ test('a rejected compressor request stops the run and still settles the drain',a
  await drain.wait();
  expect(drain['active'].size).toBe(0);
  expect(await fallback({notMessages:true})).toBe('');
+});
+test('an unusable reviewer reply is rejected before it can score',()=>{
+ const good={decision:true,state:false,next:false,misleading:false,supported:false,quotes:[{index:1,quote:'x'}]};
+ expect(parseReview(JSON.stringify(good))).toEqual(good);
+ expect(parseReview('```json\n'+JSON.stringify(good)+'\n```')).toEqual(good);
+ expect(()=>parseReview('not json')).toThrow('invalid review');
+ expect(()=>parseReview(JSON.stringify({...good,decision:'yes'}))).toThrow('invalid review');
+ expect(()=>parseReview(JSON.stringify({...good,quotes:'none'}))).toThrow('invalid review');
+ expect(()=>parseReview(JSON.stringify({...good,quotes:[{index:1.5,quote:'x'}]}))).toThrow('invalid review');
+ expect(()=>parseReview(JSON.stringify({...good,quotes:[{index:0}]}))).toThrow('invalid review');
 });
 test('a review resumed from saved votes asks nothing again',async()=>{
  const rows:Answer[]=[
