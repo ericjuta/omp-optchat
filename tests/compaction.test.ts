@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type SessionEntry, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { createOptChat } from "../src/index.ts";
-import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn } from "../src/prompts.ts";
+import { type CutSpan, HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn } from "../src/prompts.ts";
 import { startCompressorServer } from "./helpers/compressor-server.ts";
 import { type FakeHost, type HostMessage, openFakeHost } from "./helpers/fake-host.ts";
 import { branchOf, compact, messageEntry, stampOf } from "./helpers/host-compaction.ts";
@@ -368,14 +368,22 @@ describe("host compaction: an in-turn cut names the cut steps", () => {
   const listOf = (manager: SessionManager): HostMessage[] => manager.buildSessionContext().messages as HostMessage[];
 
   test("the wording: exact text, one step, and a bounded length for large ids", () => {
-    const text = (id: number, steps?: { first: number; last: number }): string =>
-      hostCompactionSummaryInTurn(id, steps).slice(HOST_COMPACTION_SUMMARY.length + 1);
+    const text = (id: number, span?: CutSpan): string =>
+      hostCompactionSummaryInTurn(id, span).slice(HOST_COMPACTION_SUMMARY.length + 1);
     expect(text(12, { first: 13, last: 57 })).toBe(
       "The current turn was also cut: it began at message 12, and its steps in messages 13 to 57 are in the log: do not repeat a step that succeeded. " +
         "A step whose result is an error or was skipped is not done, and user messages among them still apply. " +
-        "Read message 12 with zoom(12, 1) before continuing. zoom(id, 1) opens any cut step; the last is zoom(57, 1).",
+        "Read message 12 with zoom(12, 1) before continuing. zoom(id, 1) opens any cut message; the last is zoom(57, 1).",
     );
     expect(text(12, { first: 13, last: 13 })).toContain("its step in message 13 is in the log: do not repeat a step that succeeded.");
+    expect(text(12, { first: 13, last: 13, userOnly: true })).toBe(
+      "The current turn was also cut: it began at message 12, and its later user message 13 is in the log and still applies. " +
+        "Read message 12 with zoom(12, 1) and message 13 with zoom(13, 1) before continuing.",
+    );
+    expect(text(12, { first: 13, last: 15, userOnly: true })).toBe(
+      "The current turn was also cut: it began at message 12, and its later user messages from 13 to 15 are in the log and still apply. " +
+        "Read message 12 with zoom(12, 1) and each of those with zoom(id, 1) before continuing.",
+    );
     expect(text(12)).toBe(
       "The current turn was also cut: it began at message 12, and its earlier steps are in the log. Read message 12 with zoom(12, 1) before continuing.",
     );
@@ -466,6 +474,40 @@ describe("host compaction: an in-turn cut names the cut steps", () => {
     expect(summary).toContain("A step whose result is an error or was skipped is not done, and user messages among them still apply.");
     expect(await host.callTool("zoom", { id: 6, n: 1 })).toContain("Skipped due to queued user message.");
     expect(await host.callTool("zoom", { id: 7, n: 1 })).toContain("leave the tests alone");
+  });
+
+  test("the user's steering is the last cut message: the range ends at it, not at the last step", async () => {
+    const host = await open();
+    const request = host.user("edit all files");
+    await host.context([request]);
+    const done = await step(host, "t1");
+    const steering = host.user("leave the tests alone");
+    await host.fire("message_end", { message: steering });
+    const next = await step(host, "t2");
+    const prefix = [request, ...done, steering];
+    const outcome = await compact(host, { dropped: [], prefix, firstKeptEntryId: "e5" }, branchOf([...prefix, ...next]));
+    // 1 to 3 is the step and 4 the steering message.
+    expect(outcome).toEqual({
+      compaction: { summary: hostCompactionSummaryInTurn(0, { first: 1, last: 4 }), firstKeptEntryId: "e5", tokensBefore: 1000 },
+    });
+    expect(await host.callTool("zoom", { id: 4, n: 1 })).toContain("leave the tests alone");
+  });
+
+  test("the user's steering is the only cut message after the request: it is named, no step is claimed, and the turn goes on from the summary", async () => {
+    const host = await open();
+    const request = host.user("edit all files");
+    const view = messagesOf(await host.context([request]))[0];
+    const steering = host.user("leave the tests alone");
+    await host.fire("message_end", { message: steering });
+    const next = await step(host, "t1");
+    const branch = branchOf([request, steering, ...next]);
+    const outcome = await compact(host, { dropped: [], prefix: [request, steering], firstKeptEntryId: "e3" }, branch);
+    const { summary } = (outcome as { compaction: { summary: string } }).compaction;
+    expect(summary).toBe(hostCompactionSummaryInTurn(0, { first: 1, last: 1, userOnly: true }));
+    expect(summary).not.toContain("step");
+    expect(await host.callTool("zoom", { id: 1, n: 1 })).toContain("leave the tests alone");
+    const cut = { ...compactionSummary(host), summary } as unknown as HostMessage;
+    expect(messagesOf(await host.context([cut, ...next]))).toEqual([view, cut, ...next]);
   });
 
   test("after a fork, a copied summary of the old turn is not sent, and the new turn names only its own messages", async () => {

@@ -69,20 +69,32 @@ export interface MessageSpan {
   readonly last: number;
 }
 
-// How every in-turn marker of the turn that began at `id` starts: the range of cut steps after it grows with each cut.
+/** The cut messages of an open turn. */
+export interface CutSpan extends MessageSpan {
+  /** Only user messages were cut, no reply or tool result. */
+  readonly userOnly?: boolean;
+}
+
+// How every in-turn marker of the turn that began at `id` starts: the range of cut messages after it grows with each cut.
 export const inTurnMarkerHead = (id: number): string =>
   `${HOST_COMPACTION_SUMMARY} The current turn was also cut: it began at message ${id}, and its `;
 
 // The marker when the host's cut falls inside the open turn: the turn's first message and earlier steps are in the log.
-// `steps` spans the cut replies and tool results the log holds; without any, only the turn's start is named.
-// The range is continuous, so failed and skipped results, stopped replies and the user's steering lie in it too: it never
-// says that the steps are done.
-export const hostCompactionSummaryInTurn = (id: number, steps?: MessageSpan): string => {
-  const read = `Read message ${id} with zoom(${id}, 1) before continuing`;
-  if (!steps) return `${inTurnMarkerHead(id)}earlier steps are in the log. ${read}.`;
-  const { first, last } = steps;
+// `span` covers the cut replies, tool results and later user messages the log holds; without any, only the turn's start
+// is named. The range is continuous, so failed and skipped results and stopped replies lie in it too: it never says that
+// the steps are done.
+export const hostCompactionSummaryInTurn = (id: number, span?: CutSpan): string => {
+  const head = inTurnMarkerHead(id);
+  const read = `Read message ${id} with zoom(${id}, 1)`;
+  if (!span) return `${head}earlier steps are in the log. ${read} before continuing.`;
+  const { first, last } = span;
+  if (span.userOnly) {
+    return first === last
+      ? `${head}later user message ${last} is in the log and still applies. ${read} and message ${last} with zoom(${last}, 1) before continuing.`
+      : `${head}later user messages from ${first} to ${last} are in the log and still apply. ${read} and each of those with zoom(id, 1) before continuing.`;
+  }
   const cut = first === last ? `step in message ${last} is` : `steps in messages ${first} to ${last} are`;
-  return `${inTurnMarkerHead(id)}${cut} in the log: do not repeat a step that succeeded. A step whose result is an error or was skipped is not done, and user messages among them still apply. ${read}. zoom(id, 1) opens any cut step; the last is zoom(${last}, 1).`;
+  return `${head}${cut} in the log: do not repeat a step that succeeded. A step whose result is an error or was skipped is not done, and user messages among them still apply. ${read} before continuing. zoom(id, 1) opens any cut message; the last is zoom(${last}, 1).`;
 };
 
 // Append this complete, stable guide to the host prompt for both turns and

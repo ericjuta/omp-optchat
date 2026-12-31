@@ -71,7 +71,7 @@ import { parseCoordination, type ImageAttachment, type ImageMimeType, type Messa
 import {
 	CompressorLocalError, CompressorProviderError, CompressorRefusedError, Memory, RESCUE_CALLS, type CompactionRequest, type StandIn, type Summarize,
 } from "./memory.js";
-import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, inTurnMarkerHead, type MessageSpan, VIEW_DOC } from "./prompts.js";
+import { HOST_COMPACTION_SUMMARY, hostCompactionSummaryInTurn, inTurnMarkerHead, type CutSpan, type MessageSpan, VIEW_DOC } from "./prompts.js";
 import { pruneStores, storeBytesLabel } from "./prune.js";
 import { nextArchivePath, Store, StoreLeaseConflictError, type Kind, type Message } from "./store.js";
 import { boundedGateError, hostJudge, judgeWithin, sessionFallbackOf, utf8Length, type JudgeFactory, type NamedJudge } from "./system1/judge.js";
@@ -598,6 +598,11 @@ function mark(message: AgentMessage): Mark {
 	return { key: keyOf(message), stamp: stamp(message) };
 }
 
+/** A reply or a tool result: the turn's own work. */
+function isStep(message: AgentMessage): boolean {
+	return message.role === "assistant" || message.role === "toolResult";
+}
+
 /** The host leaves these replies out when it rebuilds its list after a compaction, although their entries stay. */
 function isStoppedReply(message: AgentMessage): boolean {
 	return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error");
@@ -625,8 +630,8 @@ interface Turn {
 	firstId?: number;
 	/** Last host message before the turn, when the turn began with no new message. */
 	after?: Mark;
-	/** Memory ids of each reply and tool result logged since the turn opened, by message key: a cut inside the turn names them. */
-	steps?: Map<string, MessageSpan>;
+	/** Memory ids of each reply, tool result and user message logged since the turn opened, by message key: a cut inside the turn names them. */
+	spans?: Map<string, MessageSpan>;
 	/** Set once the host list holds an in-turn compaction summary of this turn. */
 	cut?: boolean;
 	/** Set once a request was refused because the host list no longer holds the turn: the run's end closes it. */
@@ -1995,20 +2000,21 @@ class OptChat {
 	}
 
 	/**
-	 * Memory ids from the first to the last step of `turn` among `messages`: the replies and tool results its log holds.
-	 * A stopped reply did nothing, and a message that is not durable has no id yet.
+	 * Memory ids from the first to the last of `messages` that the log holds for `turn`: its replies and tool results, and
+	 * the user messages sent while it ran. A stopped reply did nothing, and a message that is not durable has no id yet.
 	 */
-	private stepsAmong(messages: Iterable<AgentMessage | undefined>, turn: Turn): MessageSpan | undefined {
+	private spanAmong(messages: Iterable<AgentMessage | undefined>, turn: Turn): CutSpan | undefined {
 		let first = Number.POSITIVE_INFINITY;
 		let last = -1;
+		let userOnly = true;
 		for (const message of messages) {
-			if (message?.role !== "assistant" && message?.role !== "toolResult") continue;
-			const span = isStoppedReply(message) ? undefined : turn.steps?.get(keyOf(message));
-			if (!span) continue;
+			const span = message && !isStoppedReply(message) ? turn.spans?.get(keyOf(message)) : undefined;
+			if (!message || !span) continue;
+			if (isStep(message)) userOnly = false;
 			first = Math.min(first, span.first);
 			last = Math.max(last, span.last);
 		}
-		return last < 0 ? undefined : { first, last };
+		return last < 0 ? undefined : { first, last, userOnly };
 	}
 
 	/** Hash only messages with the target's timestamp: host lists hold the whole session history. */
@@ -2103,8 +2109,8 @@ class OptChat {
 		// Durable before the host continues: the turn's logged messages and its first stored ID
 		// must exist for a host compaction that runs before the provider request.
 		await this.logChain;
-		// What is logged from here on is the turn's own work, not the batch that opened it.
-		turn.steps = new Map();
+		// What is logged from here on came during the turn, not in the batch that opened it.
+		turn.spans = new Map();
 		// Freeze additions and prefetch with the view; context drops any rules retired during this await.
 		turn.extra = await this.extraFor(tail, memory, ctx, deadline, timestamp);
 		return turn;
@@ -2144,7 +2150,7 @@ class OptChat {
 			let typed: { source: number; text: string } | undefined;
 			// An entry still queued at a session switch belongs to no turn of the new session, which may be open by now.
 			const turn = this.capturedCalls === calls ? this.turn : undefined;
-			const steps = message.role === "assistant" || message.role === "toolResult" ? turn?.steps : undefined;
+			const spans = turn?.spans;
 			const opens = turn?.first?.key === key;
 			if (opens) turn.begun = true;
 			const pending = message.role === "toolResult" ? calls.get(message.toolCallId) : undefined;
@@ -2162,7 +2168,10 @@ class OptChat {
 				}
 				// The turn's first stored entry: `first` itself, or the next message when `first` (or a turn with none) stores nothing.
 				if (turn && turn.firstId === undefined && (turn.begun || !turn.first)) turn.firstId = stored.i;
-				steps?.set(key, { first: steps.get(key)?.first ?? stored.i, last: stored.i });
+				// A user message that begins the turn is already named as its start.
+				if (isStep(message) || (entry.kind === "user" && stored.i !== turn?.firstId)) {
+					spans?.set(key, { first: spans.get(key)?.first ?? stored.i, last: stored.i });
+				}
 				// Only a user's own text can state a rule. Skill prompts, reports and agent-authored messages never reach here as role user.
 				if (message.role === "user" && entry.kind === "user") typed = { source: stored.i, text: entry.text };
 			}
@@ -2292,17 +2301,17 @@ class OptChat {
 		const dropped = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
 		at = anchor ? this.find(dropped, anchor) : -1;
 		const kept = event.branchEntries.findIndex((entry) => entry.id === preparation.firstKeptEntryId);
-		// The turn's cut steps, those of its earlier cuts included: the branch still holds them, `dropped` does not.
-		const cutSteps = (): MessageSpan | undefined =>
-			turn && this.stepsAmong(kept < 0 ? dropped : event.branchEntries.slice(0, kept).map(branchEntryMessage), turn);
-		// The host's cut inside the open turn, with a pointer to the turn's first message and cut steps in the log.
+		// The turn's cut messages, those of its earlier cuts included: the branch still holds them, `dropped` does not.
+		const cutSpan = (): CutSpan | undefined =>
+			turn && this.spanAmong(kept < 0 ? dropped : event.branchEntries.slice(0, kept).map(branchEntryMessage), turn);
+		// The host's cut inside the open turn, with a pointer to the turn's first message and its cut messages in the log.
 		const inTurn = (decision: HostCutDecision): CompactionAnswer | undefined =>
 			firstId === undefined
 				? undefined
 				: {
 						result: {
 							compaction: {
-								summary: hostCompactionSummaryInTurn(firstId, cutSteps()),
+								summary: hostCompactionSummaryInTurn(firstId, cutSpan()),
 								firstKeptEntryId: preparation.firstKeptEntryId,
 								tokensBefore: preparation.tokensBefore,
 							},
