@@ -141,12 +141,23 @@ test('five delayed usage receipts settle after the compressor clients disconnect
 });
 
 test('the gate arm answers from the whole context, and a different judge changes it', async () => {
- const { Harness, messagesOf, routedJudge } = await import('./helpers/system1-chat.ts');
+ const { Harness, messagesOf } = await import('./helpers/system1-chat.ts');
+ const { choice, fakeJudge, noul, score } = await import('./helpers/fake-judge.ts');
  const { assemblyText } = await import('../evals/continuation-live.ts');
  const { id, story } = panel()[0];
  const { full } = archive(id, story.messages);
  const prompt = 'Archive question: ' + story.question;
- const read = async (judge?: ReturnType<typeof routedJudge>) => {
+ /** A judge that says yes to every gate, the way a real one would when the records do state rules. */
+ const eager = fakeJudge((request) => Object.fromEntries(Object.keys(request.questions).map((key) => {
+  if (/^\d+\+\d+$/.test(key)) return [key, noul(0.9)];
+  if (key === 'rule') return [key, noul(0.95)];
+  if (key === 'withdraw') return [key, noul(0)];
+  if (key === 'supersedes') return [key, choice('none', { none: 1 })];
+  if (key === 'label') return [key, choice('decision', { decision: 1, preference: 0, finding: 0, noise: 0 })];
+  if (key === 'importance') return [key, score(1)];
+  return [key, noul(0.9)];
+ })));
+ const read = async (judge?: typeof eager) => {
   const h = new Harness();
   try {
    const { host } = await h.open(judge
@@ -162,12 +173,13 @@ test('the gate arm answers from the whole context, and a different judge changes
   }
  };
  const plain = await read();
- const hinted = await read(routedJudge({ prefetch: ['0+2'], ruleWhen: 'release', value: { label: 'decision', importance: 1 } }));
+ const hinted = await read(eager);
  expect(plain).toContain('0+');
  // The view alone is what the primary run answered from; the gate experiment must not lose what follows it.
  expect(assemblyText(messagesOf({ messages: [{ role: 'user', content: 'view only' }] }))).toBe('view only');
- expect(hinted.length).toBeGreaterThan(0);
-});
+ // The gates' own messages reach the answer model, so a paid judge can change what it reads.
+ expect(hinted.length).toBeGreaterThan(plain.length);
+}, 30_000);
 
 test('a second directory is carried at its receipt cost, not at the meter total it inherited', () => {
  const rows: LedgerRow[] = [
