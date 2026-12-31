@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Answer } from "@oh-my-pi/pi-ai";
+import { isRecord } from "../src/type-guards.ts";
 import type { HostMessage } from "./helpers/fake-host.ts";
 import { pairOnly } from "./helpers/compressor-server.ts";
 import { choice, fakeJudge, noul, sessionFallbackJudge, type FakeJudge } from "./helpers/fake-judge.ts";
@@ -66,6 +69,44 @@ describe("prefetch through OptChat", () => {
     // Blocks are counted where they are built: one per request that carries one, with their bytes.
     const status = (await host.command("status")).map((notice) => notice.message).join("\n");
     expect(status).toMatch(/prefetch counts: [1-9]\d* judge calls, 0 failures, [1-9]\d* blocks, [1-9]\d* bytes/);
+  });
+
+  test("the gate-bytes row measures the view, the rules and the prefetch block as sent", async () => {
+    harness = new Harness();
+    const { host } = await harness.open({
+      flags: SMALL_NODES,
+      routes: { ruleWhen: "French", prefetch: [FIRST_MERGED_LINE] },
+      compressorFallback: pairOnly,
+    });
+    let transcript = await talk(host, [], RULE_TEXT);
+    await until(() => hasNotice(host, RULE_ADDED), "rule r1");
+    for (const text of SEED_TEXTS) transcript = await talk(host, transcript, text);
+
+    const request = await encodeMainRequest(host, transcript, "book the table for two");
+    const textOf = (message: unknown): string => {
+      const content = isRecord(message) ? message.content : undefined;
+      if (typeof content === "string") return content;
+      return Array.isArray(content)
+        ? content.map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("")
+        : "";
+    };
+    const texts = request.messages.map(textOf);
+    const size = (text: string | undefined): number => Buffer.byteLength(text ?? "", "utf8");
+    const rows = readFileSync(join(host.directory, "metrics.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { type?: string }).filter((row) => row.type === "gate-bytes");
+    // The last assembly is this request's: nothing was sent after it.
+    const row = rows.at(-1) as { viewBytes?: number; rules?: number; ruleBytes?: number; prefetchBytes?: number } | undefined;
+
+    expect(row).toBeDefined();
+    // The row measures what OptChat assembled; the host may append its own reminder to the view afterwards.
+    expect(row!.viewBytes).toBeGreaterThan(0);
+    expect(row!.viewBytes).toBeLessThanOrEqual(size(texts[0]));
+    expect(row!.rules).toBe(texts.filter((text) => text.includes("<rules>")).length);
+    expect(row!.ruleBytes).toBe(size(texts.find((text) => text.includes("<rules>"))));
+    // Preconditions: this chat has both blocks, so the row is not vacuous.
+    expect(row!.ruleBytes).toBeGreaterThan(0);
+    expect(row!.prefetchBytes).toBeGreaterThan(0);
+    expect(row!.prefetchBytes).toBe(size(texts.find((text) => text.includes("<prefetch>"))));
   });
 
   test("with no merged view line the judge is never asked for prefetch and no block is sent", async () => {

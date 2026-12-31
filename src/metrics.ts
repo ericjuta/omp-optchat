@@ -169,6 +169,24 @@ export interface CacheHookRow {
 }
 
 /**
+ * What the gates added to one assembled main request (`type: "gate-bytes"`): sizes only, never text. The view is what
+ * the model always reads; the rules and prefetch blocks are the gates' addition on top of it, and the bytes are what
+ * that addition costs on every request.
+ */
+export interface GateBytesRow {
+	readonly type: "gate-bytes";
+	readonly at: string;
+	/** Bytes of the view message as sent, including the memory instructions when they were carried. */
+	readonly viewBytes: number;
+	/** Standing rules carried in the `<rules>` block. */
+	readonly rules: number;
+	/** Bytes of the `<rules>` block; 0 when the turn carried no rule. */
+	readonly ruleBytes: number;
+	/** Bytes of the `<prefetch>` block; 0 when the gate did not contribute. */
+	readonly prefetchBytes: number;
+}
+
+/**
  * One failed asynchronous store write (`type: "store-write"`). The store accepts no write after it. Never the record,
  * the summary or a path.
  */
@@ -205,6 +223,7 @@ export interface StoreCloseRow {
 export type MetricRow =
 	| CacheHookRow
 	| CompressorUsage
+	| GateBytesRow
 	| HostCompactionRow
 	| RequestRefusalRow
 	| RulesRow

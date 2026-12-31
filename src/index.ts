@@ -1285,6 +1285,20 @@ class OptChat {
 		});
 	}
 
+	/**
+	 * Records what the gates added to this request, in bytes. Sizes only: the price of a gate is the prompt bytes it
+	 * adds to every request, which no other row measures.
+	 */
+	private recordGateBytes(view: UserMessage, rules: number, block: readonly UserMessage[], prefetch: readonly UserMessage[]): void {
+		const bytes = (list: readonly UserMessage[]): number => list.reduce((sum, message) => sum + (typeof message.content === "string"
+			? utf8Length(message.content)
+			: message.content.reduce((inner, part) => inner + (part.type === "text" ? utf8Length(part.text) : 0), 0)), 0);
+		this.record({
+			type: "gate-bytes", at: new Date().toISOString(),
+			viewBytes: bytes([view]), rules, ruleBytes: bytes(block), prefetchBytes: bytes(prefetch),
+		});
+	}
+
 	/** Appends one row to the store's metric sink. Best effort: a failed write is a warning and never stops the chat. */
 	private record(row: MetricRow): void {
 		const store = this.store;
@@ -1899,6 +1913,7 @@ class OptChat {
 			// openTurn awaits prefetch. A session switch meanwhile reset the sample: a stale turn must not restore it.
 			const warning = this.turn === turn ? this.pressure.observe(ctx, turn.viewBytes, tail) : undefined;
 			if (warning) this.notify(warning, "warning");
+			this.recordGateBytes(view, rules.length, extra, turn.extra);
 			return { messages: [view, ...extra, ...turn.extra, ...tail] };
 		} catch (error) {
 			const reason = error instanceof Refusal ? error.message : `OptChat refused the request: ${errorText(error)}`;
